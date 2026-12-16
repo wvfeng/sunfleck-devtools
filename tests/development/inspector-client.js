@@ -37,6 +37,12 @@ async function run() {
         isEqual(other) { return this.line === other.line && this.character === other.character; }
     }
     const vscode = {
+        debug: {
+            registerDebugConfigurationProvider() { return { dispose() {} }; },
+            onDidStartDebugSession() { return { dispose() {} }; },
+            onDidChangeActiveDebugSession() { return { dispose() {} }; },
+            onDidTerminateDebugSession() { return { dispose() {} }; }
+        },
         Uri, Position,
         Range: class { constructor(start, end) { this.start = start; this.end = end; } },
         TreeItemCollapsibleState: { None: 0, Collapsed: 1 },
@@ -56,7 +62,7 @@ async function run() {
             activeTextEditor: { document: { uri: Uri.file(source) }, selection: { active: new Position(1, 2) } },
             createOutputChannel() { return { clear() { output.length = 0; }, appendLine(text) { output.push(text); }, show() {}, dispose() {} }; },
             createTreeView(_, options) {
-                const view = { provider: options.treeDataProvider, visible: true, async reveal(item) { this.selected = item; }, dispose() {} };
+                const view = { provider: options.treeDataProvider, visible: true, async reveal(item) { this.selected = item; }, reset() { this.selected = undefined; }, dispose() {} };
                 views.push(view); return view;
             },
             async showTextDocument(uri, options) { this.activeTextEditor = { document: { uri }, selection: { active: options.selection.start } }; },

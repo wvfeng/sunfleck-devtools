@@ -45,7 +45,9 @@ internal sealed class DebugInspector
 
     private static async Task<JsonObject> ExchangePipeAsync(string pipe, string method, JsonObject parameters)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(750));
+        // A full snapshot can include thousands of properties, especially in a Debug build.
+        var timeoutMilliseconds = method == "snapshot" ? 4000 : 750;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMilliseconds));
         using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
         await client.ConnectAsync(timeout.Token);
         using var reader = new StreamReader(client, Encoding.UTF8, false, 4096, leaveOpen: true);
