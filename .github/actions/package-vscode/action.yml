@@ -13,9 +13,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@v6
       with:
-        node-version: '22'
+        node-version: '24.24.0'
+        package-manager-cache: false
     - name: Check and package the extension
       shell: bash
       working-directory: editors/vscode

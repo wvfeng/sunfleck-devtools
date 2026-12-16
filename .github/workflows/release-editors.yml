@@ -47,11 +47,11 @@ jobs:
             vscode: darwin-arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         if: env.EDITOR != 'visualstudio' || runner.os == 'Windows'
         with:
           dotnet-version: '10.0.x'
@@ -81,7 +81,7 @@ jobs:
           target: ${{ matrix.vscode }}
           server-directory: out/server
           output-directory: out
-      - uses: microsoft/setup-msbuild@v2
+      - uses: microsoft/setup-msbuild@v3
         if: env.EDITOR != 'vscode' && runner.os == 'Windows'
         with:
           msbuild-architecture: x64
@@ -95,7 +95,7 @@ jobs:
           $output = Join-Path $PWD 'out/visualstudio'
           msbuild editors/visualstudio/Sunfleck.VisualStudio.csproj -restore -p:Configuration=Release -p:RestoreLockedMode=true "-p:SunfleckServerDirectory=$server" "-p:OutDir=$output/"
           Copy-Item out/visualstudio/Sunfleck.VisualStudio.vsix out/Sunfleck-Visual-Studio-win-x64.vsix
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: env.EDITOR != 'visualstudio' || runner.os == 'Windows'
         with:
           name: editor-${{ matrix.vscode }}
@@ -109,7 +109,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: editor-*
           merge-multiple: true
