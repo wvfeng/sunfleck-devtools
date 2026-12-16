@@ -42,6 +42,7 @@ def document(name, attrs):
     return f'<Window xmlns="urn:sunfleck:v1" xmlns:a="urn:audit">{resources}<StackPanel><Label Id="anchor"/>{node}</StackPanel></Window>'
 errors = []; checked = 0
 repo = Path(__file__).resolve().parents[2]
+if not (repo/'bindings/types').is_dir(): repo = repo.parent/'core'
 catalogs = [json.loads((repo/'bindings/types'/f'{lang}.json').read_text()) for lang in ('c','cpp','csharp')]
 rows=[]
 for element in schema['elements']:

@@ -102,6 +102,13 @@ internal sealed class SnapshotProperties : DockPanel
                 if ((string?)entry["name"] is string key)
                 {
                     rows.Add(new Row(key, entry["value"], entry["defaultValue"]));
+                    if (key == "CornerRadius" && entry["policySource"] is not null)
+                    {
+                        foreach (var field in new[] { "themeRadius", "valueSource", "cornerMode", "policySource", "parentRadius", "edgeDistances", "effectiveValue" })
+                        {
+                            rows.Add(new Row($"  {field}", entry[field]));
+                        }
+                    }
                 }
             }
         }

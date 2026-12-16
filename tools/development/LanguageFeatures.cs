@@ -285,7 +285,7 @@ internal static class LanguageFeatures
             "Spacing" or "Padding" => type is "integer" or "number",
             "Weight" => type == "integer",
             "IsEnabled" or "IsHitTestVisible" => type == "bool",
-            "Visibility" or "FontWeight" or "FontStyle" or "FontStretch" or "TextAlignment" or "TextWrapping" or "TextTrimming" or "TextDecorations" or "FlowDirection" => type == "enum",
+            "CornerMode" or "ChildCornerMode" or "Visibility" or "FontWeight" or "FontStyle" or "FontStretch" or "TextAlignment" or "TextWrapping" or "TextTrimming" or "TextDecorations" or "FlowDirection" => type == "enum",
             "FontSize" or "LineHeight" or "Opacity" => type == "number",
             "LayoutTransform" or "RenderTransform" => type == "matrix",
             "RenderTransformOrigin" => type == "point",
@@ -657,8 +657,8 @@ internal static class LanguageFeatures
                     if (attribute.Name == "Margin") {
                         var values = attribute.Value.Split(',');
                         if (values.Length is not (1 or 2 or 4) || values.Any(v => !double.TryParse(v.Trim(), System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture, out double n) || !double.IsFinite(n) || n < -4096 || n > 4096)) {
-                            Add(attribute.ValueStart, attribute.End, "invalid_property_value", "Margin requires 1, 2 or 4 finite numbers in the range -4096..4096.");
+                            System.Globalization.CultureInfo.InvariantCulture, out double n) || !double.IsFinite(n) || n < -10000000 || n > 10000000)) {
+                            Add(attribute.ValueStart, attribute.End, "invalid_property_value", "Margin requires 1, 2 or 4 finite numbers in the range -10000000..10000000.");
                         }
                     }
                     if (schema["type"]?.GetValue<string>() == "length") {

@@ -33,6 +33,18 @@ function renderProperties(node) {
     summary.textContent = node.bounds ? `${t('实际尺寸', 'Actual size')}: ${node.bounds[2]-node.bounds[0]} × ${node.bounds[3]-node.bounds[1]} px` : '';
     propertyContent.append(summary);
     table(t('属性（只读）', 'Properties (read only)'), node.properties || [{ name: 'Text', value: node.text }, { name: 'Value', value: node.value }]);
+    const corner = node.properties?.find(p => p.name === 'CornerRadius' && p.policySource);
+    if (corner) {
+        table(t('圆角（逻辑像素）', 'Corners (logical px)'), [
+            { name: t('主题半径', 'Theme radius'), value: corner.themeRadius },
+            { name: t('属性来源', 'Value source'), value: corner.valueSource },
+            { name: t('有效策略', 'Mode'), value: corner.cornerMode },
+            { name: t('策略来源', 'Policy source'), value: corner.policySource },
+            { name: t('父级半径', 'Parent radius'), value: corner.parentRadius },
+            { name: t('距左上右下', 'Distances L/T/R/B'), value: corner.edgeDistances },
+            { name: t('有效半径（左上起顺时针）', 'Radii TL/TR/BR/BL'), value: corner.effectiveValue }
+        ]);
+    }
     table(t('运行时', 'Runtime'), [
         { name: 'ActualWidth (px)', value: node.bounds ? node.bounds[2] - node.bounds[0] : null },
         { name: 'ActualHeight (px)', value: node.bounds ? node.bounds[3] - node.bounds[1] : null },
