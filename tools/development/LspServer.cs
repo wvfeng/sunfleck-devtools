@@ -11,6 +11,7 @@ internal sealed class LspServer(Stream input, Stream output)
     private readonly List<(string Prefix, LanguageCatalog Catalog, string? Database)> scopes = [];
     private JsonArray dynamicModels = [];
     private readonly DebugInspector inspector = new();
+    private readonly WebDebugSessions webDebug = new();
     private readonly RuntimeModels runtimeModels = new();
 
     private static string ModelPath(string uri) => RuntimeModels.SourcePath(uri)?.Replace('\\', '/') ?? uri;
@@ -65,6 +66,7 @@ internal sealed class LspServer(Stream input, Stream output)
         }
         finally
         {
+            webDebug.Dispose();
             generationToken.Cancel();
             foreach (var request in requests.Values)
             {
@@ -225,6 +227,34 @@ internal sealed class LspServer(Stream input, Stream output)
             }
             PublishAll();
             return null;
+        }
+        if (method == "sunfleck/debugTargets")
+        {
+            return DebugTargets.List(parameters, webDebug.Live());
+        }
+        if (method == "sunfleck/webDebugProfiles")
+        {
+            return WebDebugSessions.Profiles(parameters);
+        }
+        if (method == "sunfleck/webDebugStart")
+        {
+            return await webDebug.StartAsync(parameters, token);
+        }
+        if (method == "sunfleck/webDebugStop")
+        {
+            return webDebug.Stop(parameters?["launch"]?.GetValue<string>());
+        }
+        if (method == "sunfleck/debugAuthorize")
+        {
+            return DebugTargets.Authorize(parameters);
+        }
+        if (method == "sunfleck/debugRevoke")
+        {
+            return DebugTargets.Revoke(parameters);
+        }
+        if (method is "sunfleck/debugSnapshot" or "sunfleck/debugRequest" or "sunfleck/debugLocate")
+        {
+            DebugTargets.Resolve(parameters);
         }
         if (method is "sunfleck/debugSnapshot" or "sunfleck/debugDisconnect")
         {

@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { tr } = require('./language');
 const { configuredDebugPipe } = require('./configuration');
+const { registerDebugTargets } = require('./debug-targets');
 const { createInspectorTree } = require('./inspector-tree');
 const { browserDebugTypes, resolveBrowserConfiguration, snapshotEndpoint, requestSnapshot, browserCommand } = require('./browser-inspector');
 
@@ -89,6 +90,7 @@ function registerInspector(context, debugRequest) {
     context.subscriptions.push({ dispose: () => { stopping = true; void closeSnapshot(); } });
     context.subscriptions.push(vscode.commands.registerCommand('sunfleck.closeSnapshot', closeSnapshot));
     let browserSession;
+    let autoTarget;
     const openSnapshot = async (selected, browser) => {
         if (stopping) { return; }
         const endpoint = browser && snapshotEndpoint(browser);
@@ -100,6 +102,7 @@ function registerInspector(context, debugRequest) {
         });
         if (stopping || (!pipe && !endpoint)) { return; }
         beginClose();
+        autoTarget = selected?.target;
         browserSession = endpoint ? browser.id : undefined;
         const channel = vscode.window.createOutputChannel(tr('Sunfleck 检查器', 'Sunfleck Inspector'));
         let snapshot;
@@ -116,6 +119,9 @@ function registerInspector(context, debugRequest) {
         const closed = new Promise(resolve => { resolveClosed = resolve; });
         let disconnecting;
         const owner = randomUUID();
+        const target = selected?.target?.id;
+        let retryAt = 0;
+        let retryDelay = 500;
         const disconnect = () => disconnecting ??= Promise.resolve()
             .then(async () => {
                 if (pipe) await debugRequest('sunfleck/debugDisconnect', { pipe, owner });
@@ -139,7 +145,7 @@ function registerInspector(context, debugRequest) {
                 do {
                     sent = highlightTarget;
                     if (page) await browserCommand(endpoint, page, 'highlight', sent);
-                    else await debugRequest('sunfleck/debugRequest', { pipe, method: 'highlight', object: sent });
+                    else await debugRequest('sunfleck/debugRequest', { pipe, target, method: 'highlight', object: sent });
                 } while (!disposed && sent !== highlightTarget);
             };
             highlightTask = send().catch(() => {}).finally(() => { highlightTask = undefined; });
@@ -216,7 +222,7 @@ function registerInspector(context, debugRequest) {
                     return;
                 }
                 if (snapshot?.debugProtocol?.methods?.includes('pick')) {
-                    const ticket = await debugRequest('sunfleck/debugRequest', { pipe, method: 'pick' });
+                    const ticket = await debugRequest('sunfleck/debugRequest', { pipe, target, method: 'pick' });
                     if (!ticket) {
                         throw new Error(tr('语言服务未连接', 'Language server is not connected'));
                     }
@@ -275,7 +281,7 @@ function registerInspector(context, debugRequest) {
             }
             const nodes = snapshot.nodes;
             const position = editor.selection.active;
-            const shared = pipe && await debugRequest('sunfleck/debugLocate', { pipe, uri: editor.document.uri.toString(),
+            const shared = pipe && await debugRequest('sunfleck/debugLocate', { pipe, target, uri: editor.document.uri.toString(),
                 line: position.line + 1, column: position.character + 1 });
             let matches = shared?.nodes;
             if (!matches) {
@@ -309,13 +315,13 @@ function registerInspector(context, debugRequest) {
             }
         });
         async function refresh() {
-            if (reading || disposed) {
+            if (reading || disposed || Date.now() < retryAt) {
                 return;
             }
             reading = true;
             try {
                 const browserState = endpoint ? await requestSnapshot(endpoint) : undefined;
-                const next = endpoint ? browserState?.snapshot : await debugRequest('sunfleck/debugSnapshot', { pipe, owner });
+                const next = endpoint ? browserState?.snapshot : await debugRequest('sunfleck/debugSnapshot', { pipe, target, owner });
                 if (!next) {
                     throw new Error(endpoint ? waiting : tr('语言服务未连接', 'Language server is not connected'));
                 }
@@ -326,6 +332,7 @@ function registerInspector(context, debugRequest) {
                     throw new Error(tr('不支持的快照格式', 'Unsupported snapshot format'));
                 }
                 lastError = '';
+                retryDelay = 500;
                 const pageChanged = page !== browserState?.page;
                 if (pageChanged) {
                     if (snapshot) view.reset();
@@ -381,6 +388,8 @@ function registerInspector(context, debugRequest) {
                     previousSelection = next.selection || '0';
                 }
             } catch (error) {
+                retryAt = Date.now() + retryDelay;
+                retryDelay = Math.min(2000, retryDelay * 2);
                 const unavailable = snapshot ?
                     tr('应用连接中断或暂停，等待恢复', 'Application disconnected or paused; waiting to reconnect') :
                     waiting;
@@ -405,6 +414,7 @@ function registerInspector(context, debugRequest) {
                 return closed;
             }
             disposed = true;
+            autoTarget = undefined;
             clearInterval(timer);
             if (!reading) {
                 void disconnect();
@@ -425,18 +435,85 @@ function registerInspector(context, debugRequest) {
         await vscode.commands.executeCommand('setContext', 'sunfleck.snapshotOpen', true);
         if (!disposed) await vscode.commands.executeCommand('sunfleck.objects.focus');
     };
-    context.subscriptions.push(vscode.commands.registerCommand('sunfleck.inspectSnapshot', selected => {
+    const discover = registerDebugTargets(context, debugRequest, chosen => {
+        const browser = chosen.kind === 'web' ? {
+            id: chosen.id, configuration: { type: 'msedge', url: chosen.url, webRoot: chosen.root }
+        } : undefined;
+        return openSnapshot({ pipe: chosen.pipe, target: chosen }, browser);
+    }, () => autoTarget && closeSnapshot());
+    context.subscriptions.push(vscode.commands.registerCommand('sunfleck.inspectSnapshot', async selected => {
         const active = vscode.debug.activeDebugSession;
+        if (!selected?.pipe && !configuredDebugPipe() &&
+            (!active || active.configuration.sunfleckWebLaunch || !snapshotEndpoint(active)) && await discover?.(true)) {
+            return;
+        }
         return openSnapshot(selected, !selected?.pipe && active && snapshotEndpoint(active) ? active : undefined);
     }));
     if (vscode.debug) {
+        const startWeb = async (folder, buildTask) => {
+            if (!vscode.workspace.isTrusted) return;
+            const folders = folder ? [folder] : vscode.workspace.workspaceFolders ?? [];
+            const roots = folders.filter(entry => entry.uri.scheme === 'file').map(entry => entry.uri.fsPath);
+            if (buildTask) {
+                const task = (await vscode.tasks.fetchTasks()).find(entry => entry.name === buildTask &&
+                    (!folder || !entry.scope?.uri || entry.scope.uri.toString() === folder.uri.toString()));
+                if (!task) throw new Error(tr('找不到 Web 构建任务', 'Web build task not found'));
+                if (task.definition.type === 'cmake') {
+                    const cmake = await vscode.extensions.getExtension('ms-vscode.cmake-tools')?.activate();
+                    const project = await cmake?.getApi(1)?.getProject(folder?.uri ?? task.scope?.uri);
+                    if (!project) throw new Error(tr('找不到已配置的 CMake 工程', 'No configured CMake project found'));
+                    await project.build(task.definition.targets);
+                } else {
+                    if (task.execution instanceof vscode.CustomExecution) {
+                        throw new Error(tr('此 Web 构建任务未提供退出状态', 'This Web build task does not report its exit status'));
+                    }
+                    await new Promise((resolve, reject) => {
+                        const listener = vscode.tasks.onDidEndTaskProcess(event => {
+                            if (event.execution.task.name === task.name && event.execution.task.scope?.uri?.toString() === task.scope?.uri?.toString()) {
+                                listener.dispose();
+                                if (event.exitCode === 0) resolve();
+                                else reject(new Error(tr('Web 构建失败', 'Web build failed')));
+                            }
+                        });
+                        vscode.tasks.executeTask(task).then(undefined, error => { listener.dispose(); reject(error); });
+                    });
+                }
+            }
+            const profiles = (await debugRequest('sunfleck/webDebugProfiles', { roots }))?.profiles ?? [];
+            const profile = profiles.length === 1 ? profiles[0] : profiles.length > 1
+                ? await vscode.window.showQuickPick(profiles.map(entry => ({ ...entry, description: entry.root }))) : undefined;
+            if (!profile && profiles.length) return;
+            return debugRequest('sunfleck/webDebugStart', { roots, profile: profile?.file });
+        };
         for (const type of browserDebugTypes) {
             context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider(type, {
-                resolveDebugConfigurationWithSubstitutedVariables: resolveBrowserConfiguration
+                async resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
+                    if (config.sunfleckWeb) {
+                        try {
+                            const target = await startWeb(folder, config.sunfleckWebBuildTask);
+                            return target && { ...config, url: target.url, webRoot: target.root, sunfleckWebLaunch: target.launch };
+                        } catch (error) {
+                            void vscode.window.showErrorMessage(error.message);
+                            return undefined;
+                        }
+                    }
+                    return resolveBrowserConfiguration(folder, config);
+                }
             }));
         }
+        context.subscriptions.push(vscode.commands.registerCommand('sunfleck.startWebDebug', async () => {
+            try {
+                const uri = vscode.window.activeTextEditor?.document.uri;
+                const folder = uri && vscode.workspace.getWorkspaceFolder(uri);
+                await vscode.debug.startDebugging(folder, { name: 'Sunfleck Web', type: 'msedge', request: 'launch', sunfleckWeb: true });
+            } catch (error) {
+                void vscode.window.showErrorMessage(error.message);
+            }
+        }));
         const attachBrowser = session => {
-            if (snapshotEndpoint(session)) {
+            if (session.configuration.sunfleckWebLaunch) {
+                void discover?.();
+            } else if (snapshotEndpoint(session)) {
                 void openSnapshot(undefined, session);
             }
         };
@@ -444,6 +521,9 @@ function registerInspector(context, debugRequest) {
             vscode.debug.onDidStartDebugSession(attachBrowser),
             vscode.debug.onDidChangeActiveDebugSession(session => { if (session) attachBrowser(session); }),
             vscode.debug.onDidTerminateDebugSession(session => {
+                if (session.configuration.sunfleckWebLaunch) {
+                    void debugRequest('sunfleck/webDebugStop', { launch: session.configuration.sunfleckWebLaunch }).catch(() => {});
+                }
                 if (session.id === browserSession) {
                     browserSession = undefined;
                     void closeSnapshot();

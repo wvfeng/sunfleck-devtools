@@ -1,7 +1,6 @@
 {
   "folders": [{ "path": "." }],
   "settings": {
-    "sunfleck.debugPipe": "sunfleck-example",
     "sunfleck.serverPath": "${workspaceFolder}/out/windows-dev/service/Sunfleck.Development.dll",
     "sunfleck.modelFiles": ["${workspaceFolder}/out/windows-dev/app/CounterFleck.fleckmodel.json"],
     "[fleck]": {
@@ -48,10 +47,9 @@
       "type": "coreclr", "request": "launch",
       "preLaunchTask": "Sunfleck: 构建 C# 应用",
       "program": "${workspaceFolder}/out/windows-dev/app/CounterFleck.dll",
-      "args": ["--watch-fleck", "${workspaceFolder}/examples/simple/csharp/fleck/counter.fleck"],
+      "args": ["--watch-fleck", "${workspaceFolder}/../samples/counter/csharp/fleck/counter.fleck"],
       "cwd": "${workspaceFolder}",
-      "console": "integratedTerminal",
-      "env": { "SUNFLECK_DEBUG_PIPE": "sunfleck-example" }
+      "console": "integratedTerminal"
     }]
   }
 }

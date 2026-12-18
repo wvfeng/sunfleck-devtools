@@ -16,13 +16,19 @@ Visual Studio 通过解决方案打开，VS Code 的打包说明见 [扩展 READ
 
 补发已有标签时，在 GitHub Actions 从默认分支运行 **Publish editor extensions**，将 `release_tag` 填为已有标签，并将 `editor` 保持为 `auto`。工作流会从该标签的提交构建并上传资产。留空 `release_tag` 时可手动验证构建，生成的 VSIX 可在 Actions 中下载。
 
-编辑器 1.0.4 配套 Core SDK `v1.0.3`。工作流按手动输入 `sdk_tag`、仓库变量 `SUNFLECK_SDK_TAG`、默认 `v1.0.3` 的顺序选取 SDK，解包后先运行 Model 命名空间测试。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
+DevTools 1.0.3 配套 Core SDK `v1.0.3`。工作流按手动输入 `sdk_tag`、仓库变量 `SUNFLECK_SDK_TAG`、默认 `v1.0.3` 的顺序选取 SDK，解包后先运行 Model 命名空间测试。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
 
-发布编辑器前，先确认配套 Core Release 已提供 Windows x64、Linux x64 和 macOS ARM64 的 SDK，再以留空 `release_tag` 的方式运行编辑器构建矩阵，检查产物和加载的语言服务版本。Windows 的构建、宿主与标准安装结果见 [模型语义验收](tests/development/SEMANTICS.md)。
+发布编辑器前，先确认配套 Core Release 已提供 Windows x64、Linux x64 和 macOS ARM64 的 SDK，再以留空 `release_tag` 的方式运行编辑器构建矩阵，检查产物和加载的语言服务版本。Windows 的复验步骤见 [模型语义验收](tests/development/SEMANTICS.md)。
 
 组件生成器与服务需配套使用 Roslyn 5.0。构建 Core 组件生成器时使用 .NET SDK 10.0.1xx。若旧 SDK 的生成器是用 .NET 11 编译的，需要先重建配套生成器。
 
-## 1.0.4 模型导航
+## 自动连接
+
+Windows 桌面应用使用配套的 Core SDK 重新构建后，通过 IDE 调试或开发脚本的 Run、Watch 启动即可自动连接。在 VS Code 中展开「Sunfleck 对象树」，在 Visual Studio 中打开 Fleck 文档查看右侧检查器。普通启动默认关闭检查器。
+
+Web 项目先构建 Debug 版本，再在 IDE 中选择「启动 Web 调试」。需要 Python 3 和 SDK 生成的预览启动描述。IDE 会启动本机预览，系统自动分配端口。
+
+## 模型导航
 
 在受信任的工作区中打开 Fleck 页面，在 Window 的 Model 或 Binding 路径的任意一段按 F12。命令面板中的“Sunfleck: 查看语言服务和符号索引状态”显示扩展和服务版本、实际 DLL、模型、后端、索引代次与不完整原因。
 

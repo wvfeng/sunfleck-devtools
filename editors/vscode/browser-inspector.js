@@ -21,7 +21,7 @@ function inspectorUrl(configuration) {
 
 function resolveBrowserConfiguration(_folder, configuration) {
     const url = inspectorUrl(configuration);
-    if (url && configuration.request === 'launch') {
+    if (url && configuration.request === 'launch' && url.searchParams.get('sunfleckPreview') !== '1') {
         url.searchParams.set('sunfleckInspectorSession', randomUUID());
         configuration.url = url.href;
     }

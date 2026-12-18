@@ -12,6 +12,7 @@ param(
     [switch]$Once
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/inspector-launch.ps1"
 $BuildDirectory = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $Executable = [IO.Path]::GetFullPath($Executable)
 $SourceDirectory = @($SourceDirectory | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
@@ -42,6 +43,9 @@ function Remove-StagedApplication([int]$number) {
     Remove-Item -LiteralPath $directory -ErrorAction SilentlyContinue
 }
 try {
+    if (!$Once) {
+        $inspectorGrant = Start-SunfleckInspectorLaunch $SourceDirectory[0] $Target
+    }
     while ($true) {
         $state = Get-SourceState
         if ($null -eq $observed -or $state -ne $observed) {
@@ -151,6 +155,7 @@ try {
         Start-Sleep -Milliseconds 100
     }
 } finally {
+    Stop-SunfleckInspectorLaunch $inspectorGrant
     if ($application) {
         if ($StateFile -and -not $application.HasExited -and $application.CloseMainWindow()) {
             $null = $application.WaitForExit($StateSaveTimeoutMilliseconds)

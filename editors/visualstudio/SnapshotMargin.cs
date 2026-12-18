@@ -64,7 +64,7 @@ internal sealed class SnapshotMarginProvider : IWpfTextViewMarginProvider
             }
             return new SnapshotMargin(null, browser, host.TextView, Documents);
         }
-        return string.IsNullOrWhiteSpace(pipe) ? null : new SnapshotMargin(pipe, null, host.TextView, Documents);
+        return new SnapshotMargin(pipe, null, host.TextView, Documents, root);
     }
 }
 
@@ -72,8 +72,18 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
 {
     private const string Name = "SunfleckSnapshot";
     private static readonly TimeSpan WebSnapshotLifetime = TimeSpan.FromSeconds(5);
-    private readonly string? pipe;
-    private readonly BrowserInspector? browser;
+    private string? pipe;
+    private BrowserInspector? browser;
+    private readonly string? sourceRoot;
+    private string? targetId;
+    private string? targetAddress;
+    private int targetGeneration;
+    private string? webLaunch;
+    private readonly ComboBox targets = new() { Visibility = Visibility.Collapsed };
+    private JArray? candidates;
+    private bool updatingTargets;
+    private DateTimeOffset retryAt;
+    private int retryMilliseconds = 500;
     private readonly Button openBrowser = new() { Margin = new Thickness(6) };
     private readonly DispatcherTimer hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private Uri? browserEndpoint;
@@ -113,10 +123,11 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
     private Process? developmentLauncher;
     private string? launcherPath;
 
-    internal SnapshotMargin(string? pipe, BrowserInspector? browser, IWpfTextView editor, ITextDocumentFactoryService documents)
+    internal SnapshotMargin(string? pipe, BrowserInspector? browser, IWpfTextView editor, ITextDocumentFactoryService documents, string? root = null)
     {
         this.pipe = pipe;
         this.browser = browser;
+        sourceRoot = pipe is null && browser is null ? root : null;
         this.editor = editor;
         this.documents = documents;
         panel.SetResourceReference(Panel.BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
@@ -136,14 +147,26 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
         language.SelectionChanged += LanguageSelected;
         DockPanel.SetDock(language, Dock.Top);
         panel.Children.Add(language);
-        if (browser is not null)
+        if (browser is not null || sourceRoot is not null)
         {
-            openBrowser.Click += (_, _) => OpenBrowser();
+            openBrowser.Click += (_, _) => OpenBrowserAsync().Forget();
             DockPanel.SetDock(openBrowser, Dock.Top);
             panel.Children.Add(openBrowser);
             pick.IsEnabled = false;
             hoverTimer.Tick += HoverTick;
             hoverTimer.Start();
+        }
+        if (sourceRoot is not null)
+        {
+            targets.SelectionChanged += (_, _) =>
+            {
+                if (!updatingTargets && targets.SelectedIndex >= 0 && candidates?[targets.SelectedIndex] is JObject target)
+                {
+                    ChangeTargetAsync(target).Forget();
+                }
+            };
+            DockPanel.SetDock(targets, Dock.Top);
+            panel.Children.Add(targets);
         }
         pick.Click += (_, _) => RequestPickAsync().Forget();
         sourceButton.Click += (_, _) =>
@@ -243,7 +266,9 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
         updatingLanguage = false;
         System.Windows.Automation.AutomationProperties.SetName(language, Tr("开发工具界面语言", "Development tools display language"));
         language.ToolTip = Tr("开发工具界面语言（Ctrl+Alt+Shift+F11）", "Development tools display language (Ctrl+Alt+Shift+F11)");
-        openBrowser.Content = Tr("打开 Web 调试页面", "Open Web debug page");
+        openBrowser.Content = sourceRoot is null ? Tr("打开 Web 调试页面", "Open Web debug page") :
+            webLaunch is null ? Tr("启动 Sunfleck Web 调试", "Start Sunfleck Web debugging") :
+            Tr("结束 Sunfleck Web 调试", "Stop Sunfleck Web debugging");
         pick.Content = Tr("拾取运行时对象", "Pick running object");
         sourceButton.Content = Tr("定位源码", "Go to source");
         locate.Content = Tr("查找光标处的对象", "Find objects at caret");
@@ -269,8 +294,34 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
         RefreshAsync().Forget();
     }
 
-    private void OpenBrowser()
+    private async Task OpenBrowserAsync()
     {
+        if (sourceRoot is not null)
+        {
+            try
+            {
+                if (webLaunch is not null)
+                {
+                    await FleckLanguageClient.DebugAsync("sunfleck/webDebugStop", new { launch = webLaunch });
+                    webLaunch = null;
+                    ApplyLanguage();
+                    return;
+                }
+                var started = await FleckLanguageClient.DebugAsync("sunfleck/webDebugStart", new { roots = new[] { sourceRoot } });
+                if (BrowserInspector.TryPreview((string?)started?["url"], out var url))
+                {
+                    using var process = Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
+                    webLaunch = (string?)started?["launch"];
+                    ApplyLanguage();
+                    await ChangeTargetAsync(started);
+                }
+            }
+            catch (Exception error) when (error is InvalidOperationException or IOException or StreamJsonRpc.RemoteInvocationException or StreamJsonRpc.ConnectionLostException)
+            {
+                status.Text = error.Message;
+            }
+            return;
+        }
         try
         {
             browser?.Open();
@@ -396,7 +447,7 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
             {
                 var result = await FleckLanguageClient.DebugAsync("sunfleck/debugLocate", new
                 {
-                    pipe, uri = new Uri(document.FilePath).AbsoluteUri, line = row, column
+                    pipe, target = targetId, uri = new Uri(document.FilePath).AbsoluteUri, line = row, column
                 });
                 if (disposed || editor.Caret.Position.BufferPosition != caret)
                 {
@@ -604,7 +655,7 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
             }
             if ((int?)currentSnapshot?["debugProtocol"]?["version"] == 1)
             {
-                var ticket = await FleckLanguageClient.DebugAsync("sunfleck/debugRequest", new { pipe, method = "pick" });
+                var ticket = await FleckLanguageClient.DebugAsync("sunfleck/debugRequest", new { pipe, target = targetId, method = "pick" });
                 if (disposed)
                 {
                     return;
@@ -630,6 +681,22 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
         reading = true;
         try
         {
+            if (sourceRoot is not null)
+            {
+                await RefreshTargetsAsync();
+            }
+            if (DateTimeOffset.UtcNow < retryAt)
+            {
+                return;
+            }
+            if (pipe is null && browser is null)
+            {
+                status.Text = targets.Visibility == Visibility.Visible
+                    ? Tr("选择 Sunfleck 调试目标", "Select a Sunfleck debug target")
+                    : Tr("等待 Sunfleck 调试应用", "Waiting for a Sunfleck debug application");
+                return;
+            }
+            int generation = targetGeneration;
             JObject? snapshot;
             if (browser is not null)
             {
@@ -644,7 +711,7 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
                     return;
                 }
                 var response = await BrowserInspector.ReadAsync(endpoint);
-                if (disposed || endpoint != browser.Endpoint)
+                if (disposed || generation != targetGeneration || endpoint != browser?.Endpoint)
                 {
                     return;
                 }
@@ -663,8 +730,8 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
             }
             else
             {
-                snapshot = await FleckLanguageClient.DebugAsync("sunfleck/debugSnapshot", new { pipe, owner = inspectorOwner });
-                if (disposed)
+                snapshot = await FleckLanguageClient.DebugAsync("sunfleck/debugSnapshot", new { pipe, target = targetId, owner = inspectorOwner });
+                if (disposed || generation != targetGeneration)
                 {
                     return;
                 }
@@ -697,6 +764,7 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
                     DateTimeOffset.UtcNow - DateTimeOffset.FromUnixTimeMilliseconds(captured) <= WebSnapshotLifetime;
             }
             currentSnapshot = snapshot;
+            retryMilliseconds = 500;
             ShowCaptureTime(captured);
             refreshStatus.Text = snapshot["fleckRefresh"] is JObject refresh &&
                 refresh["elapsedMicroseconds"]?.Type == JTokenType.Integer && refresh["result"]?.Type == JTokenType.Integer
@@ -722,6 +790,8 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
         }
         catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException or FormatException or OverflowException or StreamJsonRpc.RemoteInvocationException or StreamJsonRpc.ConnectionLostException or OperationCanceledException)
         {
+            retryAt = DateTimeOffset.UtcNow.AddMilliseconds(retryMilliseconds);
+            retryMilliseconds = Math.Min(2000, retryMilliseconds * 2);
             if (browser is not null)
             {
                 pick.IsEnabled = false;
@@ -744,6 +814,87 @@ internal sealed class SnapshotMargin : IWpfTextViewMargin
             if (disposed)
             {
                 await DisconnectAsync();
+            }
+        }
+    }
+
+    private async Task RefreshTargetsAsync()
+    {
+        var found = await DebuggerTargets.DiscoverAsync(sourceRoot!, webLaunch);
+        if (found is null || disposed)
+        {
+            return;
+        }
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (!JToken.DeepEquals(candidates, found))
+        {
+            updatingTargets = true;
+            candidates = found;
+            targets.Items.Clear();
+            foreach (JObject target in found)
+            {
+                string label = (string?)target["label"] ?? "Sunfleck";
+                if ((string?)target["kind"] == "pipe")
+                {
+                    label += $" · PID {target["pid"]}";
+                }
+                else if (BrowserInspector.TryPreview((string?)target["url"], out var address))
+                {
+                    label += $" · {address.Authority}";
+                }
+                targets.Items.Add(label);
+                if ((string?)target["id"] == targetId)
+                {
+                    targets.SelectedIndex = targets.Items.Count - 1;
+                }
+            }
+            targets.Visibility = found.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            updatingTargets = false;
+        }
+        var chosen = found.Count == 1 ? found[0] as JObject :
+            targets.SelectedIndex >= 0 ? found[targets.SelectedIndex] as JObject : null;
+        await ChangeTargetAsync(chosen);
+    }
+
+    private async Task ChangeTargetAsync(JObject? target)
+    {
+        string? id = (string?)target?["id"];
+        var targetUrl = (string?)target?["url"];
+        if (disposed || (id == targetId && targetUrl == targetAddress))
+        {
+            return;
+        }
+        var oldPipe = pipe;
+        var oldEndpoint = browserEndpoint;
+        var oldPage = browserPage;
+        var previewMoved = id == targetId && targetAddress is not null;
+        targetId = id;
+        targetGeneration++;
+        targetAddress = targetUrl;
+        pipe = (string?)target?["pipe"];
+        browser = BrowserInspector.TryPreview(targetUrl, out var preview)
+            ? BrowserInspector.FromDiscovery(preview, (string?)target?["root"]) : null;
+        if (previewMoved && browser is not null)
+        {
+            using var process = Process.Start(new ProcessStartInfo(preview.AbsoluteUri) { UseShellExecute = true });
+        }
+        retryAt = default;
+        retryMilliseconds = 500;
+        previousRuntimeSelection = null;
+        ResetBrowserPage(null, null);
+        pick.IsEnabled = pipe is not null;
+        if (oldPipe is not null)
+        {
+            await FleckLanguageClient.DebugAsync("sunfleck/debugDisconnect", new { pipe = oldPipe, owner = inspectorOwner });
+        }
+        if (oldEndpoint is not null && oldPage is not null)
+        {
+            try
+            {
+                await BrowserInspector.SendAsync(oldEndpoint, oldPage, "clear");
+            }
+            catch (HttpRequestException)
+            {
             }
         }
     }

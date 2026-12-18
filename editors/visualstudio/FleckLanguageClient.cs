@@ -145,6 +145,7 @@ public sealed class FleckLanguageClient : ILanguageClient, ILanguageClientCustom
             {
                 solutionRoot = Path.GetDirectoryName(solution.FullName);
             }
+            await DebuggerTargets.UpdateAsync(solutionRoot ?? "");
             string configured = Environment.GetEnvironmentVariable("SUNFLECK_MODEL_FILES") ?? "";
             if (configured.Length == 0 && Package.GetGlobalService(typeof(SVsShell)) is IVsShell shell)
             {

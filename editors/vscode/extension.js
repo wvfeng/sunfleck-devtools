@@ -210,14 +210,15 @@ async function activate(context) {
     stopping = false;
     recoveryBlocked = false;
     closeInspector = registerInspector(context, async (method, parameters) => {
-        if (stopping && method !== 'sunfleck/debugDisconnect') { return undefined; }
+        const cleanup = ['sunfleck/debugDisconnect', 'sunfleck/debugRevoke', 'sunfleck/webDebugStop'].includes(method);
+        if (stopping && !cleanup) { return undefined; }
         if (!client?.isRunning()) {
-            if (method === 'sunfleck/debugDisconnect') {
+            if (cleanup) {
                 return undefined;
             }
             await ensureStarted(context);
         }
-        if (stopping && method !== 'sunfleck/debugDisconnect') { return undefined; }
+        if (stopping && !cleanup) { return undefined; }
         return client?.isRunning() ? client.sendRequest(method, parameters) : undefined;
     });
     const debugPipe = configuredDebugPipe();

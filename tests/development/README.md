@@ -16,14 +16,14 @@ dotnet run --project tests/development/web-inspector --no-launch-profile -- --ve
 
 ## 三语言项目 F12
 
-模板监听回归：`node tests/development/template-watch.js C:/Users/Super/Documents/Demos/csharp` 在 out 下复制独立 C# 项目，以真实 `--watch` 入口运行。仅修改副本中的模板，验证同进程刷新、评分和输入状态保持、语法错误/必需部件缺失的回滚，以及恢复。实际 VS Code 的 formatting 套件覆盖嵌套 ControlTemplate 保存缩进与幂等性，并通过输入 `>` 后继续键入检查普通/命名空间标签的光标位置。
+模板监听回归：`node tests/development/template-watch.js C:/Demos/csharp` 在 out 下复制独立 C# 项目，以真实 `--watch` 入口运行。仅修改副本中的模板，验证同进程刷新、评分和输入状态保持、语法错误/必需部件缺失的回滚，以及恢复。实际 VS Code 的 formatting 套件覆盖嵌套 ControlTemplate 保存缩进与幂等性，并通过输入 `>` 后继续键入检查普通/命名空间标签的光标位置。
 
 DockPanel 模板回归：同一命令追加 `--dock`，验证 Auto 高度随子项从 30 收缩到 18、组件宿主及后续兄弟节点随之更新、显式 Height/MinHeight 约束，以及热刷新期间评分和输入状态保持。测试仅修改临时副本。
 
-先按 [独立 Demos](../../../docs/guides/windows-quickstart.md#独立-demos) 构建三个项目，然后运行：
+以下命令假设外部示例已构建并放在 `C:/Demos`。请替换为实际路径。
 
 ```powershell
-& tests/development/vscode-acceptance.ps1 -BuildDirectory out/dev -Suite demo-c,demo-cpp,demo-csharp -DemoRoot C:/Users/Super/Documents/Demos -TimeoutSeconds 60
+& tests/development/vscode-acceptance.ps1 -BuildDirectory out/dev -Suite demo-c,demo-cpp,demo-csharp -DemoRoot C:/Demos -TimeoutSeconds 60
 ```
 
 每个套件单独打开对应项目，使用隔离配置和实际 VSIX，检查控件类、公开属性、模型属性和内建标签的定义查询与 F12 打开文件，确保自定义声明留在本项目。
@@ -31,7 +31,7 @@ DockPanel 模板回归：同一命令追加 `--dock`，验证 Auto 高度随子�
 C# SDK 源文件内继续沿父类导航需要额外验证官方 C# 扩展。准备包含应用及 `sdk/types/Sunfleck.Navigation.csproj` 的解决方案，并安装官方 C# 扩展后运行：
 
 ```powershell
-& tests/development/csharp-sdk-navigation.ps1 -Project C:/Users/Super/Documents/Demos/csharp
+& tests/development/csharp-sdk-navigation.ps1 -Project C:/Demos/csharp
 ```
 
 该测试使用隔离的 VS Code 配置及已安装的官方 C# 扩展，执行实际 F12，覆盖 TextBlock → VisualElement → FrameworkElement、UserControl → Control → FrameworkElement，以及属性描述和模型类型。断言目标均在项目 SDK 内，并检查 FrameworkElement 的两个 partial 定义。结果保存在 `out/devtools/csharp-navigation-*`，不修改用户编辑器设置。
@@ -45,13 +45,13 @@ C# SDK 源文件内继续沿父类导航需要额外验证官方 C# 扩展。准
 独立 C/C++ 示例的 F5 前置任务与原生调试启动使用以下入口验证（需安装官方 C/C++ 扩展）：
 
 ```powershell
-& tests/development/native-demo-launch.ps1 -Project C:/Users/Super/Documents/Demos/cpp
-& tests/development/native-demo-launch.ps1 -Project C:/Users/Super/Documents/Demos/c
+& tests/development/native-demo-launch.ps1 -Project C:/Demos/cpp
+& tests/development/native-demo-launch.ps1 -Project C:/Demos/c
 ```
 
 测试在隔离的 VS Code 配置中使用项目原有 launch.json 和 preLaunchTask，检查构建任务退出码为零、调试器创建目标进程且应用保持运行，以及 Sunfleck 对象树自动连接到同一进程并包含 primary、secondary、rating 三个组件实例，最后停止测试会话。测试不手动激活或连接检查器。证据写入 `out/devtools/native-launch-*`。该入口能发现独立 PowerShell 构建无法复现的集成终端问题；独立示例脚本明确选择 Visual Studio 自带的 CMake/Ninja/CTest，避免 PATH 中 Strawberry Perl 的 CMake 在终端环境中发生字符转换异常。
 
-该入口也支持 `-Project C:/Users/Super/Documents/Demos/csharp`，此时需要官方 C# 调试扩展，并使用项目的 coreclr 配置。三语言示例分别配置不同的 `sunfleck.debugPipe`，launch.json 通过对应调试器的环境变量字段传入同名 `SUNFLECK_DEBUG_PIPE`；C/C++ 的可视应用创建选项还需启用 `UI_DEBUG_PIPE`，C# App 自动读取环境变量。
+该入口也支持 `-Project C:/Demos/csharp`，此时需要官方 C# 调试扩展，并使用项目的 coreclr 配置。三语言示例分别配置不同的 `sunfleck.debugPipe`，launch.json 通过对应调试器的环境变量字段传入同名 `SUNFLECK_DEBUG_PIPE`；C/C++ 的可视应用创建选项还需启用 `UI_DEBUG_PIPE`，C# App 自动读取环境变量。
 
 源码导航检查从 UserCard 的 TextBlock 依次切换到内部 StackPanel、Card、主页面外层 StackPanel，再检查 primary/secondary/rating 实例及 score，断言实际编辑器文件、行号及标签，并保存 snapshot.json。C# 从嵌入资源调用 LoadFleck 后必须用 SetFleckSourceUri 补充主页面的文件身份；示例使用 CallerFilePath 取得编译时项目位置，不从进程工作目录猜测地址，也不为运行增加源码文件依赖。
 
@@ -61,7 +61,7 @@ C# SDK 源文件内继续沿父类导航需要额外验证官方 C# 扩展。准
 | [vscode-pipe-acceptance.ps1](vscode-pipe-acceptance.ps1) | 真实 VS Code／coreclr，两代 App 自动连接、定位、拾取／取消、客户端突然断开、App 缺席和无响应超时 |
 | [debug-lifecycle.js](vscode-host/debug-lifecycle.js) | 通过上述脚本的 `-Suite debug-lifecycle` 运行实际 demo；真实源码断点、暂停超时、继续后快照恢复、关闭窗口后的 IDE 自然退出；`-Console internalConsole` 可做控制台对照 |
 | [extension-lifecycle.js](vscode-host/extension-lifecycle.js) | `-Suite extension-lifecycle` 使用隔离的普通扩展宿主，执行真实 Reload Window 后核对旧服务退出、新 owner 和同一 App 会话恢复 |
-| [workspace-pipe.js](vscode-host/workspace-pipe.js) | `-Suite workspace-pipe` 打开 `.code-workspace`，只显示 C++ 文件；不显式激活／连接扩展，验证文件夹配置自动连接真实 C++ 应用、对象定位及重新连接；需先构建 `tests/development/fixtures/legacy-demos/counter-cpp` |
+| [workspace-pipe.js](vscode-host/workspace-pipe.js) | `-Suite workspace-pipe` 打开 `.code-workspace`，只显示 C++ 文件；不显式激活／连接扩展，验证文件夹配置自动连接真实 C++ 应用、对象定位及重新连接；需先构建 `../core/tests/development/fixtures/legacy-demos/counter-cpp` |
 | [windows-workflow.ps1](windows-workflow.ps1) | 真实 VS Code／C#，提示、格式化、F5、Fleck 更新／回滚、Getter 热重载与两种更新共存 |
 | [DebugInspectorTests.cs](../csharp/DebugInspectorTests.cs) | 环境配置自动启动真实 C# App Pipe、非法配置拒绝、内存快照校验、源码映射、LSP 模型同步，不执行业务 getter |
 | [InspectorDesktopTests.cs](../csharp/InspectorDesktopTests.cs) | 独立 LSP 通过 Pipe 控制真实多窗口应用，验证拾取、取消、输入隔离、IME 忙碌拒绝及主窗关闭后的继续拾取 |
@@ -70,7 +70,7 @@ C# SDK 源文件内继续沿父类导航需要额外验证官方 C# 扩展。准
 
 ```powershell
 pwsh -NoProfile -File tools/development/windows-dev.ps1 -Action Prepare
-dotnet build tests/development/fixtures/legacy-demos/counter/Counter.csproj
+dotnet build ../core/tests/development/fixtures/legacy-demos/counter/Counter.csproj
 node tests/development/inspector-client.js out/windows-dev/service/Sunfleck.Development.dll
 pwsh -NoProfile -File tests/development/vscode-pipe-acceptance.ps1
 pwsh -NoProfile -File tests/development/vscode-pipe-acceptance.ps1 -Suite debug-lifecycle
@@ -80,7 +80,7 @@ node tests/development/workspace-configuration.js
 pwsh -NoProfile -File tests/development/windows-workflow.ps1
 ```
 
-Pipe 宿主默认加载扩展源码及 `out/windows-dev/service`，可用 `-ExtensionPath <解压后extension目录>` 验证实际 VSIX 中的扩展和随包服务。每轮使用独立 profile、唯一 Pipe 和用户扩展目录中的官方 C# 调试器；输出为 `out/windows-dev/debug-pipe-*` 或 `debug-lifecycle-*`，包含结果、DAP 事件和产物哈希。默认连接组还覆盖服务手动重启、崩溃恢复、连续崩溃停止恢复、应用强制退出及检查器关闭重开；`-Generations 5 -TimeoutSeconds 180` 可检查连续五代应用。日常流程检查输出为 `out/windows-dev/check-*`，其中 C# 热重载按当前计划暂时搁置。
+Pipe 宿主默认加载扩展源码及 `out/windows-dev/service`，可用 `-ExtensionPath <解压后extension目录>` 验证实际 VSIX 中的扩展和随包服务。每轮使用独立 profile、唯一 Pipe 和用户扩展目录中的官方 C# 调试器；输出为 `out/windows-dev/debug-pipe-*` 或 `debug-lifecycle-*`，包含结果、DAP 事件和产物哈希。默认连接组还覆盖服务手动重启、崩溃恢复、连续崩溃停止恢复、应用强制退出及检查器关闭重开；`-Generations 5 -TimeoutSeconds 180` 可检查连续五代应用。日常流程检查输出为 `out/windows-dev/check-*`。
 
 ## 编辑器专项
 
@@ -89,9 +89,9 @@ Pipe 宿主默认加载扩展源码及 `out/windows-dev/service`，可用 `-Exte
 需要 Windows、PowerShell 7、Node、VS Code、.NET 和 [开发工具构建](../../../core/docs/building.md#开发工具构建) 生成的 C／C++／C# 元数据。包从当前源码正常构建；建议显式传入实际包路径：
 
 ```powershell
-& ./tests/development/vscode-acceptance.ps1 -Package out/windows-dev/sunfleck-through-step8.vsix
-& ./tests/development/vscode-acceptance.ps1 -Package out/windows-dev/sunfleck-through-step8.vsix -Suite editing,unicode -TimeoutSeconds 240
-& ./tests/development/vscode-acceptance.ps1 -Package editors/vscode/sunfleck-0.2.3.vsix -Suite components,unicode -TimeoutSeconds 60
+& ./tests/development/vscode-acceptance.ps1 -Package out/1.0.3/Sunfleck-VSCode-win-x64.vsix
+& ./tests/development/vscode-acceptance.ps1 -Package out/1.0.3/Sunfleck-VSCode-win-x64.vsix -Suite editing,unicode -TimeoutSeconds 240
+& ./tests/development/vscode-acceptance.ps1 -Package out/1.0.3/Sunfleck-VSCode-win-x64.vsix -Suite components,unicode -TimeoutSeconds 60
 ```
 
 每组使用隔离 profile／extensions／shared-data，结果位于 `out/devtools/vscode-current/run-*`。合成数据验证编辑器行为，不能代替实际 App 验收。部分 editing／unicode 独立审计仍含历史包身份对照，使用前核对适用条件。
@@ -158,7 +158,7 @@ powershell.exe -NoProfile -STA -File tests/development/visualstudio-enc.ps1 -Pro
 
 ## PDB 诊断工具
 
-以下项目用于 [portable PDB 回退问题](../../../docs/guides/devtools.md#portable-pdb-回退)，不参与日常 demo：
+以下项目用于排查 dotnet watch 重启时 portable PDB 被占用的问题。
 
 | 项目 | 用途 |
 | --- | --- |
@@ -169,13 +169,9 @@ powershell.exe -NoProfile -STA -File tests/development/visualstudio-enc.ps1 -Pro
 
 诊断输出统一放在 `out/devtools`，不替换全局 SDK。条件验证通过不等于默认 SDK 问题已解决。
 
-## 清理与文档检查
+## 产物清理与属性检查
 
 运行输出、复制的项目、IDE profile 和诊断 SDK 副本放在被忽略的 `out/`，核对结果后按需清理。保留 `vscode-host`、Pipe 夹具和诊断项目源码；`bin/obj` 可重建。
-
-```powershell
-node tests/development/check-doc-links.js
-```
 
 内置属性运行时核对：`python tests/development/audit-runtime-properties.py out/devtools/element-schema.json out/devtools/sunfleck_native.dll out/property-runtime-audit.md`。遍历当前 schema 的全部内置标签，核对真实 Headless 页面中的默认值、显式赋值，以及普通视觉节点的实际宽高；Dock 结构节点的几何区域由 workspace 决定，单独列明。
 

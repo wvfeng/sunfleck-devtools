@@ -4,6 +4,7 @@ param(
     [string]$SamplesRoot
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/inspector-launch.ps1"
 if (!$IsWindows) { throw 'This development entry currently supports Windows only.' }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $output = Join-Path $root 'out/windows-dev'
@@ -25,15 +26,17 @@ function Prepare-Development {
     }
 }
 $saved = @{}
-foreach ($name in @('SunfleckSdkRoot', 'SunfleckDevelopmentTool', 'SunfleckDevelopmentTargets', 'SUNFLECK_DEBUG_PIPE')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+foreach ($name in @('SunfleckSdkRoot', 'SunfleckDevelopmentTool', 'SunfleckDevelopmentTargets')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location -LiteralPath $root
 try {
     if ($Action -in @('Prepare', 'Open') -or !(Test-Path -LiteralPath $service)) { Prepare-Development }
     $env:SunfleckSdkRoot = $SdkRoot
     $env:SunfleckDevelopmentTool = $service
     $env:SunfleckDevelopmentTargets = Join-Path $root 'build/Sunfleck.Development.targets'
-    $env:SUNFLECK_DEBUG_PIPE = 'sunfleck-example'
     Invoke-Checked dotnet @('build', $project, '--nologo', '-o', (Join-Path $output 'app'))
+    if ($Action -in @('Run', 'Watch')) {
+        $inspectorGrant = Start-SunfleckInspectorLaunch (Split-Path $project) 'CounterFleck'
+    }
     if ($Action -eq 'Open') {
         $code = Join-Path $env:LOCALAPPDATA 'Programs/Microsoft VS Code/Code.exe'
         if (!(Test-Path -LiteralPath $code)) { throw 'VS Code was not found. Open Sunfleck.Windows.code-workspace with the Sunfleck extension loaded.' }
@@ -53,6 +56,7 @@ try {
             '--live-model-file', (Join-Path $output 'app/CounterFleck.fleckmodel.json'))
     }
 } finally {
+    Stop-SunfleckInspectorLaunch $inspectorGrant
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     Pop-Location
 }

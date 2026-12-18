@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -14,9 +16,9 @@ internal sealed class DebugInspector
         string pipe = PipeName(parameters);
         return method switch
         {
-            "sunfleck/debugSnapshot" => ReadPipe(pipe),
+            "sunfleck/debugSnapshot" => ReadPipe(pipe, parameters),
             "sunfleck/debugRequest" => PipeRequest(pipe, "request", parameters!.AsObject()),
-            "sunfleck/debugLocate" => Locate(ReadPipe(pipe), parameters!),
+            "sunfleck/debugLocate" => Locate(ReadPipe(pipe, parameters), parameters!),
             _ => throw new NotSupportedException($"Unsupported inspector method: {method}")
         };
     }
@@ -50,9 +52,19 @@ internal sealed class DebugInspector
         using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMilliseconds));
         using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
         await client.ConnectAsync(timeout.Token).ConfigureAwait(false);
+        if (parameters["processId"]?.GetValue<int>() is int pid &&
+            (!OperatingSystem.IsWindows() || !GetNamedPipeServerProcessId(client.SafePipeHandle, out uint actualPid) ||
+            actualPid != (uint)pid || DebugTargets.ProcessStart(pid) != parameters["processStart"]?.GetValue<string>()))
+        {
+            throw new IOException("The inspector Pipe no longer belongs to the selected application.");
+        }
         using var reader = new StreamReader(client, Encoding.UTF8, false, 4096, leaveOpen: true);
         using var writer = new StreamWriter(client, new UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true };
         var request = new JsonObject { ["method"] = method };
+        if (parameters["debugSession"] is { } session)
+        {
+            request["session"] = session.DeepClone();
+        }
         if (method == "request")
         {
             request["request"] = parameters["method"]?.GetValue<string>() ?? throw new ArgumentException("Debug request method is required.");
@@ -68,7 +80,12 @@ internal sealed class DebugInspector
         return response["result"] is { } result ? result.DeepClone()!.AsObject() : response;
     }
 
-    private static JsonObject ReadPipe(string pipe) => Project(PipeRequest(pipe, "snapshot", new JsonObject()));
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
+    private static JsonObject ReadPipe(string pipe, JsonNode? parameters) =>
+        Project(PipeRequest(pipe, "snapshot", parameters?.AsObject() ?? new JsonObject()));
 
     private static bool ObjectId(string value) => ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong number) &&
         number != 0 && number.ToString(CultureInfo.InvariantCulture) == value;

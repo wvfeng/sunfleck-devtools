@@ -2,7 +2,7 @@
   "name": "sunfleck",
   "displayName": "Sunfleck Fleck",
   "description": "Fleck language service for Sunfleck C, C++ and C# applications.",
-  "version": "1.0.4",
+  "version": "1.0.3",
   "publisher": "sunfleck",
   "license": "MIT",
   "engines": {
@@ -43,6 +43,7 @@
       }
     ],
     "commands": [
+      { "command": "sunfleck.startWebDebug", "title": "Sunfleck: 启动 Web 调试" },
       { "command": "sunfleck.symbolStatus", "title": "Sunfleck: 查看语言服务和符号索引状态" },
       {
         "command": "sunfleck.restartLanguageServer",
@@ -232,7 +233,7 @@
     "vscode-languageclient": "^9.0.1"
   },
   "scripts": {
-    "check": "node --check extension.js && node --check definition-progress.js && node --check symbol-bridge.js && node --check inspector.js && node --check browser-inspector.js && node --check inspector-tree.js && node --check media/inspector-tree.js && node --check media/inspector-properties.js && node --check configuration.js && node --check language.js && node --check scripts/prepare-server.js",
+    "check": "node --check extension.js && node --check definition-progress.js && node --check symbol-bridge.js && node --check inspector.js && node --check debug-targets.js && node --check browser-inspector.js && node --check inspector-tree.js && node --check media/inspector-tree.js && node --check media/inspector-properties.js && node --check configuration.js && node --check language.js && node --check scripts/prepare-server.js",
     "prepare-server": "node scripts/prepare-server.js",
     "package": "npm run prepare-server && vsce package --allow-missing-repository"
   },

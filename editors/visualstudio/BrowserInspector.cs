@@ -43,6 +43,21 @@ internal sealed class BrowserInspector
         }
     }
 
+    internal static BrowserInspector FromDiscovery(Uri preview, string? root)
+    {
+        var inspector = new BrowserInspector(preview, root, true);
+        foreach (string parameter in preview.Query.TrimStart('?').Split('&'))
+        {
+            const string prefix = "sunfleckInspectorSession=";
+            if (parameter.StartsWith(prefix, StringComparison.Ordinal) &&
+                Guid.TryParseExact(parameter.Substring(prefix.Length), "D", out var session))
+            {
+                inspector.Endpoint = new Uri(preview, "/__sunfleck/snapshot?session=" + session);
+            }
+        }
+        return inspector;
+    }
+
     internal static bool TryPreview(string? address, out Uri preview)
     {
         if (Uri.TryCreate(address, UriKind.Absolute, out var parsed) && parsed.Scheme == Uri.UriSchemeHttp &&
