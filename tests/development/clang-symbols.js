@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '../../out/semantic/clang');
@@ -34,6 +35,32 @@ assert.equal(rows.find(s => s.Name === 'Bad').Readable, false);
 assert.deepEqual(rows.find(s => s.Name === 'Run').CommandModes, ['Sync']);
 assert.equal(rows.find(s => s.Name === 'Run').Source.Line, 7);
 assert.deepEqual(rows.find(s => s.Name === 'Later').CommandModes, ['Async']);
+
+const split = path.join(root, 'split');
+fs.mkdirSync(split, { recursive: true });
+const header = path.join(split, 'Model.h');
+const modelFile = path.join(split, 'SplitModel.cpp');
+const first = path.join(split, 'First.cpp');
+const second = path.join(split, 'Second.cpp');
+fs.writeFileSync(header, 'struct SplitModel {\n    void Run();\n    void Run(int);\n};\n');
+fs.writeFileSync(modelFile, '#include "Model.h"\n');
+fs.writeFileSync(first, '#include "Model.h"\nvoid SplitModel::Run() {}\n');
+fs.writeFileSync(second, '#include "Model.h"\nvoid SplitModel::Run(int) {}\n');
+const db = path.join(split, 'compile_commands.json');
+fs.writeFileSync(db, JSON.stringify([modelFile, first, second].map(file => ({
+    file, directory: split, arguments: ['clang++', '-std=c++17', '-c', file]
+}))));
+const declaration = line => ({ Uri: pathToFileURL(header).href, Line: line, Column: 10 });
+const query = JSON.stringify([2, 3].map(line => ({
+    Kind: 'definition', Name: 'Run', Owner: 'SplitModel', Source: declaration(line)
+})));
+const worker = spawnSync('dotnet', [service, 'clang-worker', lib, db, split, 'cpp', 'SplitModel', query], { encoding: 'utf8' });
+assert.equal(worker.status, 0, worker.stderr);
+const implementations = JSON.parse(worker.stdout).Symbols;
+assert.deepEqual(implementations.map(s => [s.Declaration, s.Source.Uri]),
+    [[declaration(2), pathToFileURL(first).href], [declaration(3), pathToFileURL(second).href]]);
+console.log('C++ overloads resolved to distinct translation units');
+
 if (process.argv[4]) {
     const sample = path.resolve(process.argv[4], 'samples/counter/c/fleck');
     const bindings = run('c', path.join(sample, 'main.c'), sample, ['-I' + path.resolve(process.argv[4], 'core/include')]);

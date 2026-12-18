@@ -170,7 +170,7 @@ function createBridge() {
             }
             activation ??= vscode.extensions.getExtension('ms-vscode.cpptools')?.activate();
             await activation;
-            const id = key(project.project);
+            const id = JSON.stringify([key(project.project), key(project.workspace), project.compileCommands || '']);
             if (!scopes.has(id)) { scopes.set(id, scope(project)); }
             const allowed = await scopes.get(id);
             const results = await Promise.all(queries.map(q => query(q, allowed, token).catch(e => unavailable(e.message))));

@@ -14,6 +14,9 @@ on:
       release_tag:
         description: Existing tag to build and publish (leave empty to build only)
         type: string
+      sdk_tag:
+        description: Core SDK release tag (leave empty to use the repository default)
+        type: string
 
 permissions:
   contents: read
@@ -53,28 +56,36 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         if: env.EDITOR != 'visualstudio' || runner.os == 'Windows'
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/sunfleck-dotnet
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '10.0.1xx'
+      - uses: actions/setup-node@v6
+        if: env.EDITOR != 'visualstudio' || runner.os == 'Windows'
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
       - name: Install the SDK and build the language server
         if: env.EDITOR != 'visualstudio' || runner.os == 'Windows'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.SUNFLECK_CORE_READ_TOKEN || github.token }}
           CORE_REPOSITORY: ${{ vars.SUNFLECK_CORE_REPOSITORY || 'wvfeng/sunfleck-core' }}
-          SDK_TAG: ${{ vars.SUNFLECK_SDK_TAG || 'v1.0.4' }}
+          SDK_TAG: ${{ inputs.sdk_tag || vars.SUNFLECK_SDK_TAG || 'v1.0.3' }}
           SDK_PLATFORM: ${{ matrix.sdk }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $asset = "Sunfleck-SDK-$env:SDK_PLATFORM"
-          gh release download $env:SDK_TAG --repo $env:CORE_REPOSITORY --pattern $asset --dir out
+          Write-Host "Core SDK: $env:CORE_REPOSITORY@$env:SDK_TAG/$asset"
+          gh release download --repo $env:CORE_REPOSITORY --pattern $asset --dir out -- $env:SDK_TAG
           $sdk = New-Item -ItemType Directory out/sdk
           if ($asset.EndsWith('.zip')) {
               Expand-Archive "out/$asset" -DestinationPath $sdk
           } else {
               tar -xzf "out/$asset" -C $sdk
           }
-          node tests/development/model-namespaces.js "$sdk/bin/fleckc"
+          node tests/development/model-namespaces.js "$($sdk.FullName)/bin/fleckc"
           dotnet build tools/development/Sunfleck.Development.csproj -c Release "-p:SunfleckSdkRoot=$($sdk.FullName)" -o out/server
       - uses: ./.github/actions/package-vscode
         if: env.EDITOR != 'visualstudio'
@@ -92,6 +103,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $PSNativeCommandUseErrorActionPreference = $true
           $server = (Resolve-Path out/server).Path
           $output = Join-Path $PWD 'out/visualstudio'
           msbuild editors/visualstudio/Sunfleck.VisualStudio.csproj -restore -p:Configuration=Release -p:RestoreLockedMode=true "-p:SunfleckServerDirectory=$server" "-p:OutDir=$output/"
@@ -104,7 +116,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' || inputs.release_tag != ''
+    if: "!github.event.deleted && (github.event_name == 'push' || inputs.release_tag != '')"
     needs: package
     runs-on: ubuntu-24.04
     permissions:

@@ -1,12 +1,18 @@
-param([Parameter(Mandatory = $true)][int]$ProcessId, [switch]$Close, [switch]$VerifyFeatures)
+param(
+    [Parameter(Mandatory = $true)][int]$ProcessId,
+    [ValidateSet('SunfleckAcceptance', 'SunfleckInstallAcceptance')][string]$RootSuffix = 'SunfleckAcceptance',
+    [switch]$Close,
+    [switch]$VerifyFeatures
+)
 $ErrorActionPreference = 'Stop'
 Add-Type -Path "$PSScriptRoot/IdeAutomation.cs" -ReferencedAssemblies System.Drawing
 $messageFilter = [SunfleckIdeAutomation]::RetryBusyCalls()
 $root = [System.IO.Path]::GetFullPath("$PSScriptRoot/../..")
 $output = Join-Path $root 'out/devtools/ide-acceptance'
 $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId"
-if ($processInfo.Name -ne 'devenv.exe' -or $processInfo.CommandLine -notmatch '/RootSuffix\s+SunfleckAcceptance(?:\s|$)') {
-    throw 'Only the temporary SunfleckAcceptance process may be inspected or closed.'
+$suffixPattern = '/RootSuffix\s+' + [regex]::Escape($RootSuffix) + '(?:\s|$)'
+if ($processInfo.Name -ne 'devenv.exe' -or $processInfo.CommandLine -notmatch $suffixPattern) {
+    throw "Only the temporary $RootSuffix process may be inspected or closed."
 }
 $dte = [SunfleckIdeAutomation]::GetDte($ProcessId)
 if ($Close) {

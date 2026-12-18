@@ -39,6 +39,10 @@ internal sealed class LspServer(Stream input, Stream output)
         }
     }
     private readonly Dictionary<string, (FleckDocument Document, int Version)> documents = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ComponentBindings> componentBindings = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly Dictionary<string, ProjectSymbolIndex> documentIndexes = new(StringComparer.Ordinal);
+    private int componentRevision;
     private bool shutdown;
     private bool snippets;
 
@@ -132,6 +136,8 @@ internal sealed class LspServer(Stream input, Stream output)
         generationToken.Dispose();
         generationToken = new();
         indexes.Clear();
+        documentIndexes.Clear();
+        componentBindings.Clear();
     }
 
     private async Task<JsonNode?> Handle(string? method, JsonNode? parameters, CancellationToken token)
@@ -257,10 +263,10 @@ internal sealed class LspServer(Stream input, Stream output)
         if (method == "textDocument/didClose")
         {
             documents.Remove(uri);
-            foreach (var key in indexes.Keys.Where(k => k.Project.Document == uri).ToArray())
-            {
-                indexes.Remove(key);
-            }
+            documentIndexes.Remove(uri);
+            InvalidateComponentBindings();
+            PublishComponents(uri);
+            PruneIndexes();
             Notify("textDocument/publishDiagnostics", new JsonObject { ["uri"] = uri, ["diagnostics"] = new JsonArray() });
             return null;
         }
@@ -290,16 +296,11 @@ internal sealed class LspServer(Stream input, Stream output)
                 text = changes.Last()!["text"]!.GetValue<string>();
             }
             var updated = new FleckDocument(text);
-            if (previous.Document is not null && (previous.Document.Model != updated.Model ||
-                IndexName(uri, previous.Document) != IndexName(uri, updated)))
-            {
-                foreach (var key in indexes.Keys.Where(k => k.Project.Document == uri).ToArray())
-                {
-                    indexes.Remove(key);
-                }
-            }
+            InvalidateComponentBindings();
             documents[uri] = (updated, version);
             Publish(uri);
+            PublishComponents(uri);
+            PruneIndexes();
             return null;
         }
         if (!documents.TryGetValue(uri, out var current))
@@ -320,7 +321,9 @@ internal sealed class LspServer(Stream input, Stream output)
             return LanguageFeatures.Format(document, parameters?["options"]);
         }
         int offset = document.Offset(parameters!["position"]!);
-        var activeCatalog = CatalogFor(uri);
+        var activeCatalog = PrepareCatalog(uri, document);
+        var inherited = activeCatalog.InheritedBinding;
+        int revision = componentRevision;
         var target = BindingResolver.Target(document, offset);
         var entry = StartIndex(uri, document, activeCatalog);
         if (entry is { } pending && target is { } point && method is "textDocument/definition" or "textDocument/completion" or "textDocument/hover")
@@ -329,30 +332,31 @@ internal sealed class LspServer(Stream input, Stream output)
             await pending.Load.WaitAsync(linked.Token);
             var index = pending.Index;
             CheckCurrent();
-            activeCatalog = CatalogFor(uri);
+            activeCatalog = PrepareCatalog(uri, document);
             activeCatalog.Index = index;
-            var exported = activeCatalog.Model(document.Model).Data;
+            string path = inherited?.Prefix + point.Path;
+            var exported = activeCatalog.Model(activeCatalog.ModelName(document)).Data;
             if (exported?["sourceOnly"] is not null)
             {
                 exported = null;
             }
             var explicitSource = point.Model ? exported?["source"] as JsonObject :
-                exported?["properties"]?.AsArray().FirstOrDefault(p => p?["path"]?.ToString() == point.Path)?["source"] as JsonObject;
+                exported?["properties"]?.AsArray().FirstOrDefault(p => p?["path"]?.ToString() == path)?["source"] as JsonObject;
             if (method == "textDocument/definition" && LanguageCatalog.IsSource(explicitSource))
             {
                 return LanguageFeatures.Locations([explicitSource!]);
             }
             if (method == "textDocument/completion" && exported is null && index.Types.Length == 1 &&
-                point.Path.LastIndexOf('.') is > 0 and var dot)
+                path.LastIndexOf('.') is > 0 and var dot)
             {
-                var members = await index.Children(point.Path[..dot], linked.Token);
+                var members = await index.Children(path[..dot], linked.Token);
                 CheckCurrent();
                 activeCatalog.LoadComponents(uri);
                 return LanguageFeatures.NestedItems(activeCatalog, document, offset, members);
             }
             if (method != "textDocument/completion")
             {
-                var symbols = point.Model ? index.Types : await index.Resolve(point.Path, linked.Token);
+                var symbols = point.Model ? index.Types : await index.Resolve(path, linked.Token);
                 if (!point.Model)
                 {
                     symbols = await index.Refine(symbols, method == "textDocument/hover" ? "hover" : "definition", linked.Token);
@@ -362,26 +366,27 @@ internal sealed class LspServer(Stream input, Stream output)
                 {
                     return LanguageFeatures.Locations(symbols.Select(s => s.Source.Json()));
                 }
-                if (symbols.Length > 0 && (point.Model || exported is null || !exported["properties"]!.AsArray().Any(p => p?["path"]?.ToString() == point.Path)))
+                if (symbols.Length > 0 && (point.Model || exported is null || !exported["properties"]!.AsArray().Any(p => p?["path"]?.ToString() == path)))
                 {
                     var description = string.Join("\n", symbols.Select(s => s.Signature ?? s.Owner + " " + s.Name));
-                    if (!point.Model && exported is not null && !exported["properties"]!.AsArray().Any(p => p?["path"]?.ToString() == point.Path))
+                    if (!point.Model && exported is not null && !exported["properties"]!.AsArray().Any(p => p?["path"]?.ToString() == path))
                     {
                         description += activeCatalog.Localize("\n未导出", "\nNot exported");
                     }
                     return new JsonObject { ["contents"] = new JsonObject { ["kind"] = "plaintext", ["value"] = description } };
                 }
             }
+            activeCatalog = PrepareCatalog(uri, document);
             void CheckCurrent()
             {
                 linked.Token.ThrowIfCancellationRequested();
-                if (!documents.TryGetValue(uri, out var latest) || latest.Document != document)
+                if (!documents.TryGetValue(uri, out var latest) || latest.Document != document ||
+                    inherited is not null && revision != componentRevision)
                 {
                     throw new OperationCanceledException();
                 }
             }
         }
-        activeCatalog.LoadComponents(uri);
         activeCatalog.Index = entry?.Index;
         return method switch
         {
@@ -398,19 +403,66 @@ internal sealed class LspServer(Stream input, Stream output)
         document.Window is not { } window ? null : window.Find("Model") is null
             ? Path.GetFileNameWithoutExtension(RuntimeModels.SourcePath(uri)) : document.Model;
 
+    private LanguageCatalog PrepareCatalog(string uri, FleckDocument document)
+    {
+        var active = CatalogFor(uri);
+        active.LoadComponents(uri);
+        active.InheritedBinding = null;
+        if (ComponentBindings.Declaration(document) is not null && active.ProjectDirectory is { } root)
+        {
+            if (!componentBindings.TryGetValue(root, out var bindings))
+            {
+                bindings = new(root, active.ProjectFiles, documents.Select(pair => (pair.Key, pair.Value.Document)));
+                componentBindings.Add(root, bindings);
+            }
+            active.InheritedBinding = bindings.Resolve(document);
+        }
+        return active;
+    }
+
+    private void InvalidateComponentBindings()
+    {
+        componentRevision++;
+        componentBindings.Clear();
+    }
+
+    private void PublishComponents(string except)
+    {
+        foreach (var (uri, snapshot) in documents)
+        {
+            if (uri != except && ComponentBindings.Declaration(snapshot.Document) is not null)
+            {
+                Publish(uri);
+            }
+        }
+    }
+
+    private void PruneIndexes()
+    {
+        var used = documentIndexes.Values.ToHashSet();
+        foreach (var (key, entry) in indexes.ToArray())
+        {
+            if (!used.Contains(entry.Index))
+            {
+                indexes.Remove(key);
+            }
+        }
+    }
+
     private (ProjectSymbolIndex Index, Task Load)? StartIndex(string uri, FleckDocument document, LanguageCatalog active)
     {
-        string? name = IndexName(uri, document);
+        var source = active.InheritedBinding?.Uri ?? uri;
+        string? name = active.InheritedBinding?.Model ?? IndexName(uri, document);
         if (string.IsNullOrEmpty(name))
         {
             return null;
         }
-        var existing = indexes.FirstOrDefault(p => p.Key.Project.Document == uri && p.Key.Name == name);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var existing = indexes.FirstOrDefault(p => string.Equals(ModelPath(p.Key.Project.Document), ModelPath(source), comparison) && p.Key.Name == name);
         if (existing.Value.Index is not null)
         {
             return existing.Value;
         }
-        active.LoadComponents(uri);
         if (active.ProjectDirectory is not { } root)
         {
             return null;
@@ -426,7 +478,7 @@ internal sealed class LspServer(Stream input, Stream output)
             Notify("window/logMessage", new JsonObject { ["type"] = 2, ["message"] = error.Message });
         }
         var language = settings?["language"]?.ToString() ?? (name.Contains('.') || active.ProjectFiles.Any(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) ? "csharp" : "cpp");
-        if (document.Model is null && language != "c")
+        if (active.ModelName(document) is null && language != "c")
         {
             return null;
         }
@@ -442,29 +494,34 @@ internal sealed class LspServer(Stream input, Stream output)
         {
             return null;
         }
-        var folder = scopes.Where(s => ModelPath(uri).StartsWith(s.Prefix, StringComparison.OrdinalIgnoreCase))
+        var folder = scopes.Where(s => ModelPath(source).StartsWith(s.Prefix, comparison))
             .OrderByDescending(s => s.Prefix.Length).FirstOrDefault();
-        var project = new SymbolProject(folder.Prefix ?? root, root, language, uri, settings?["compileCommands"]?.ToString() ?? folder.Database,
+        var project = new SymbolProject(folder.Prefix ?? root, root, language, source, settings?["compileCommands"]?.ToString() ?? folder.Database,
             settings?["project"]?.ToString(), generation);
         var index = new ProjectSymbolIndex(project, provider, generationToken.Token);
         var load = index.Load(name);
         indexes[(project, name)] = (index, load);
         if (!load.IsCompleted)
         {
-            _ = RefreshIndex(uri, name, index, load);
+            _ = RefreshIndex(index, load);
         }
         return (index, load);
     }
 
-    private async Task RefreshIndex(string uri, string name, ProjectSymbolIndex index, Task load)
+    private async Task RefreshIndex(ProjectSymbolIndex index, Task load)
     {
         try
         {
             await load;
-            if (index.Project.Generation == generation && documents.TryGetValue(uri, out var current) &&
-                (current.Document.Model == name || index.Project.Language == "c") && index.Root?.Origin is not null && (index.Root.Symbols.Length > 0 || index.Root.Complete))
+            if (index.Project.Generation == generation && index.Root is not null)
             {
-                Publish(uri);
+                foreach (var (uri, selected) in documentIndexes.ToArray())
+                {
+                    if (ReferenceEquals(selected, index))
+                    {
+                        Publish(uri);
+                    }
+                }
             }
         }
         catch (OperationCanceledException)
@@ -491,9 +548,16 @@ internal sealed class LspServer(Stream input, Stream output)
     private void Publish(string uri)
     {
         var (document, version) = documents[uri];
-        var activeCatalog = CatalogFor(uri);
-        activeCatalog.LoadComponents(uri);
+        var activeCatalog = PrepareCatalog(uri, document);
         activeCatalog.Index = StartIndex(uri, document, activeCatalog)?.Index;
+        if (activeCatalog.Index is { } index)
+        {
+            documentIndexes[uri] = index;
+        }
+        else
+        {
+            documentIndexes.Remove(uri);
+        }
         Notify("textDocument/publishDiagnostics", new JsonObject
         {
             ["uri"] = uri, ["version"] = version, ["diagnostics"] = LanguageFeatures.Diagnostics(activeCatalog, document, uri)

@@ -33,7 +33,7 @@
     <Reference Include="PresentationCore" />
     <Reference Include="PresentationFramework" />
     <Page Include="InspectorTreeStyles.xaml" />
-    <Content Include="source.extension.vsixmanifest" />
+    <SourceVsixManifest Include="source.extension.vsixmanifest" />
     <Content Include="../../LICENSE">
       <Link>LICENSE</Link>
       <IncludeInVSIX>true</IncludeInVSIX>
@@ -75,8 +75,13 @@
   <Target Name="CheckSunfleckServer" BeforeTargets="Build">
     <Error Condition="!Exists('$(SunfleckServerDirectory)\Sunfleck.Development.dll')" Text="Build sunfleck_development first or set SunfleckServerDirectory." />
   </Target>
+  <!-- The source manifest uses literal asset paths. Seed the intermediate file
+       because VSSDK can leave a preexisting manifest untouched without tokens. -->
+  <Target Name="CopySunfleckVsixManifest" BeforeTargets="DetokenizeVsixManifestFile">
+    <Copy SourceFiles="@(SourceVsixManifest)" DestinationFiles="$(IntermediateVsixManifest)" SkipUnchangedFiles="true" />
+  </Target>
   <Target Name="VerifySunfleckVsix" AfterTargets="CreateVsixContainer" Condition="Exists('$(TargetVsixContainer)')">
-    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tests\development\check-vsix.ps1&quot; -Package &quot;$(TargetVsixContainer)&quot;" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tests\development\check-vsix.ps1&quot; -Package &quot;$(TargetVsixContainer)&quot; -ExpectedVersion &quot;$(Version)&quot;" />
   </Target>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <Import Project="$(PkgMicrosoft_VSSDK_BuildTools)\tools\vssdk\Microsoft.VsSDK.targets" />

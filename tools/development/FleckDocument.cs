@@ -32,6 +32,7 @@ internal sealed class FleckDocument(string text)
     internal string Text { get; } = text;
     internal List<Tag> Tags { get; } = Scan(text);
     private readonly int[] lineStarts = IndexLines(text);
+    internal Tag? Root => Tags.FirstOrDefault(tag => !tag.Closing && tag.Parent is null);
     internal Tag? Window => Tags.FirstOrDefault(tag => tag.Name == "Window" && !tag.Closing);
     // Only numeric references can encode legal Model characters. Keep lexer offsets raw.
     private static string DecodeName(string value) => Regex.Replace(value,

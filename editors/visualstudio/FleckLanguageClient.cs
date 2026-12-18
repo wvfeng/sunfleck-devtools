@@ -59,6 +59,7 @@ public sealed class FleckLanguageClient : ILanguageClient, ILanguageClientCustom
         // Only explicit per-user roots. Solution and project settings cannot grant trust.
         trustedProjects = (Environment.GetEnvironmentVariable("SUNFLECK_TRUSTED_PROJECTS", EnvironmentVariableTarget.User) ?? "")
             .Split(new[] { Path.PathSeparator }, StringSplitOptions.RemoveEmptyEntries),
+        libclangPath = Environment.GetEnvironmentVariable("SUNFLECK_LIBCLANG_PATH", EnvironmentVariableTarget.User),
         symbolBridge = new { version = 1, capabilities = new[] { "type", "members", "definition", "hover", "typeDefinition" } }
     };
     public IEnumerable<string> FilesToWatch => new[] { "**/*.fleckmodel.json", "**/*.fleckcomponents.json", "**/*.fleck", "**/*.cs", "**/*.csproj", "**/*.props", "**/*.targets",

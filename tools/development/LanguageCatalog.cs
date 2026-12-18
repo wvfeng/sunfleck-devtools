@@ -487,14 +487,35 @@ internal sealed partial class LanguageCatalog
 
     internal (JsonObject? Data, string? Uncertainty) BindingModel(FleckDocument document, FleckDocument.Tag tag, string attribute)
     {
-        string? prefix = BindingResolver.Context(tag, attribute);
+        string? prefix = BindingPrefix(tag, attribute);
+        var name = ModelName(document);
+        if (name is null && document.Root?.Name == "UserControl")
+        {
+            return (null, Localize("无法确定此组件的唯一模型上下文。", "No unique model context could be determined for this component."));
+        }
         if (prefix != "")
         {
-            var root = Model(document.Model);
+            var root = Model(name);
             if (prefix is not null && root.Data?["sourceOnly"] is not null &&
                 Index?.ContextModel(prefix) is { } context)
             {
                 return (context, root.Uncertainty);
+            }
+            if (prefix is not null && InheritedBinding is not null && root.Data is { } exported &&
+                exported["sourceOnly"] is null)
+            {
+                var properties = exported["properties"]!.AsArray().OfType<JsonObject>()
+                    .Where(property => property["path"]!.GetValue<string>().StartsWith(prefix, StringComparison.Ordinal))
+                    .Select(property =>
+                    {
+                        var relative = property.DeepClone().AsObject();
+                        relative["path"] = property["path"]!.GetValue<string>()[prefix.Length..];
+                        return relative;
+                    }).ToArray();
+                if (properties.Length > 0)
+                {
+                    return (new JsonObject { ["properties"] = new JsonArray(properties) }, root.Uncertainty);
+                }
             }
             return (null, Localize("此绑定使用局部 DataContext，路径将在运行时验证。",
                 "This binding uses a local DataContext. The path is validated at runtime."));
@@ -503,7 +524,7 @@ internal sealed partial class LanguageCatalog
         {
             return (registered, Index.Root?.Reason);
         }
-        return Model(document.Model);
+        return Model(name);
     }
     internal (JsonObject? Data, string? Uncertainty) Model(string? name)
     {

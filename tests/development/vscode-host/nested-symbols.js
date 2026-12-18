@@ -83,6 +83,7 @@ exports.run = async () => {
         await hit('Desktop', 'Desktop.h');
         await replace(original);
         await page.save();
+        result.status = await status();
         result.done = true;
     } catch (e) {
         result.error = e.stack;

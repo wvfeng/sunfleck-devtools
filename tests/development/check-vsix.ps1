@@ -1,4 +1,4 @@
-param([Parameter(Mandatory = $true)][string]$Package)
+param([Parameter(Mandatory = $true)][string]$Package, [string]$ExpectedVersion)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::OpenRead([System.IO.Path]::GetFullPath($Package))
@@ -12,6 +12,10 @@ try {
         [xml]$xml = $reader.ReadToEnd()
     } finally {
         $reader.Dispose()
+    }
+    $identity = $xml.PackageManifest.Metadata.Identity
+    if ($identity.Id -ne 'Sunfleck.Fleck.LanguageService' -or ($ExpectedVersion -and $identity.Version -ne $ExpectedVersion)) {
+        throw "Unexpected VSIX identity: $($identity.Id)@$($identity.Version). Expected version: $ExpectedVersion"
     }
     $assets = @($xml.PackageManifest.Assets.Asset)
     if ($assets.Count -eq 0) {
@@ -42,7 +46,7 @@ try {
     } finally {
         $reader.Dispose()
     }
-    Write-Output 'VSIX asset paths and bundled server verified.'
+    Write-Output "VSIX identity $($identity.Id)@$($identity.Version), asset paths and bundled server verified."
 } finally {
     $archive.Dispose()
 }

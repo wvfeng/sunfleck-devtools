@@ -60,11 +60,18 @@ internal sealed class ProtocolContext : SynchronizationContext
 internal sealed record SymbolSource(string Uri, int Line, int Column)
 {
     internal JsonObject Json() => new() { ["uri"] = Uri, ["line"] = Line, ["column"] = Column };
+
+    internal static bool Same(SymbolSource? left, SymbolSource? right) =>
+        left is not null && right is not null && left.Line == right.Line && left.Column == right.Column &&
+        (left.Uri == right.Uri || RuntimeModels.SourcePath(left.Uri) is { } path &&
+            string.Equals(path, RuntimeModels.SourcePath(right.Uri),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
 }
 
 internal sealed record LanguageSymbol(string Name, string Owner, string Kind, SymbolSource Source,
     string? Type = null, string? Signature = null, string? Access = null, bool? Writable = null,
-    string[]? CommandModes = null, string? ValueType = null, bool? Readable = null, bool? Implementation = null);
+    string[]? CommandModes = null, string? ValueType = null, bool? Readable = null, bool? Implementation = null,
+    SymbolSource? Declaration = null);
 
 internal sealed record SymbolQuery(string Kind, string Name, SymbolSource? Source = null, string? Owner = null);
 internal sealed record SymbolResult(LanguageSymbol[] Symbols, bool Complete = false, string? Reason = null, string? Origin = null)

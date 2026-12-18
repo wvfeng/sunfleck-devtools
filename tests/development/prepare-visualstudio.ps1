@@ -46,7 +46,7 @@ $page = @"
 $env:SUNFLECK_MODEL_FILES = "$root/out/devtools/c.fleckmodel.json;$root/out/devtools/cpp.fleckmodel.json;$root/out/devtools/examples/simple/csharp/fleck/CounterFleck.fleckmodel.json"
 if ($DiscoverModels) { Remove-Item Env:SUNFLECK_MODEL_FILES -ErrorAction SilentlyContinue }
 $env:SUNFLECK_DEBUG_PIPE = 'sunfleck-vs-acceptance'
-$process = Start-Process $exe -ArgumentList "/RootSuffix SunfleckAcceptance /Log `"$output/ActivityLog.xml`" /Edit `"$output/acceptance.fleck`"" -WindowStyle Hidden -PassThru
+$process = Start-Process $exe -ArgumentList "/RootSuffix SunfleckAcceptance /Edit `"$output/acceptance.fleck`" /Log `"$output/ActivityLog.xml`"" -WindowStyle Hidden -PassThru
 Copy-Item "$output/acceptance.fleck" "$output/vs-$($process.Id).fleck"
 @{ProcessId=$process.Id; Extension=$extension; Executable=$exe; Output=$output} | ConvertTo-Json | Set-Content "$output/host.json"
 Get-Content "$output/host.json"

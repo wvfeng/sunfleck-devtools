@@ -54,11 +54,13 @@ internal sealed class NativeSymbols(ILanguageSymbolProvider? editor, string? lib
             return results;
         }
         var ast = await (analysis ??= Analyze(project, queries[0].Name, token));
+        var pendingDefinitions = new List<(int Index, SymbolQuery Query)>();
         for (int i = 0; i < queries.Length; ++i)
         {
             var q = queries[i];
             var result = results[i];
-            if (q.Kind is "definition" or "hover" && result.Symbols.Length > 0)
+            if (q.Kind == "hover" && result.Symbols.Length > 0 ||
+                q.Kind == "definition" && result.Symbols.Any(s => !SymbolSource.Same(s.Source, q.Source)))
             {
                 continue;
             }
@@ -74,11 +76,21 @@ internal sealed class NativeSymbols(ILanguageSymbolProvider? editor, string? lib
             }
             var matches = ast.Symbols.Where(s => q.Kind is "type" or "typeDefinition" ?
                 s.Owner == owner : s.Owner == q.Owner && s.Name == q.Name).ToArray();
+            if (q.Kind == "definition" && q.Source is not null)
+            {
+                matches = ast.Symbols.Where(s => s.Name == q.Name &&
+                    (SymbolSource.Same(s.Source, q.Source) || SymbolSource.Same(s.Declaration, q.Source))).ToArray();
+                if (matches.Any(s => s.Kind == "method" && s.Implementation != true))
+                {
+                    pendingDefinitions.Add((i, q));
+                }
+            }
             if (matches.Length == 0)
             {
                 continue;
             }
-            if (q.Kind == "type" && result.Symbols.Count(s => s.Kind == "type") > 1)
+            if (q.Kind == "type" && result.Symbols.Any(s => s.Kind == "type" &&
+                !matches.Any(m => m.Kind == "type" && SymbolSource.Same(m.Source, s.Source))))
             {
                 continue;
             }
@@ -86,10 +98,23 @@ internal sealed class NativeSymbols(ILanguageSymbolProvider? editor, string? lib
                 result.Symbols.Where(s => !matches.Any(m => m.Name == s.Name)) : [];
             results[i] = ast with { Symbols = matches.Concat(extra).ToArray(), Origin = result.Origin is null ? "libclang" : result.Origin + "+libclang" };
         }
+        if (pendingDefinitions.Count != 0)
+        {
+            var definitions = await Analyze(project, pendingDefinitions[0].Query.Owner ?? "", token,
+                pendingDefinitions.Select(p => p.Query).ToArray());
+            foreach (var (index, query) in pendingDefinitions)
+            {
+                var implementations = definitions.Symbols.Where(s => SymbolSource.Same(s.Declaration, query.Source)).ToArray();
+                if (implementations.Length != 0)
+                {
+                    results[index] = definitions with { Symbols = implementations };
+                }
+            }
+        }
         return results;
     }
 
-    private async Task<SymbolResult> Analyze(SymbolProject project, string model, CancellationToken token)
+    private async Task<SymbolResult> Analyze(SymbolProject project, string model, CancellationToken token, SymbolQuery[]? definitions = null)
     {
         try
         {
@@ -125,6 +150,10 @@ internal sealed class NativeSymbols(ILanguageSymbolProvider? editor, string? lib
                     Path.GetFullPath(db, project.Project), project.Project, project.Language,
                     project.Language == "cpp" ? model : Path.GetFileNameWithoutExtension(RuntimeModels.SourcePath(project.Document)) ?? "" }
             };
+            if (definitions is not null)
+            {
+                start.ArgumentList.Add(JsonSerializer.Serialize(definitions));
+            }
             using var child = Process.Start(start) ?? throw new IOException("Cannot start libclang worker.");
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
             limit.CancelAfter(TimeSpan.FromSeconds(20));

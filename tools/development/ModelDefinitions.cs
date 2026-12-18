@@ -125,7 +125,7 @@ internal static class BindingResolver
         var prefix = new Stack<string>();
         for (var scope = attribute == "DataContext" ? tag.Parent : tag; scope is not null; scope = scope.Parent)
         {
-            if (scope.Name is "DataTemplate" or "HierarchicalDataTemplate")
+            if (scope.Name is "DataTemplate" or "HierarchicalDataTemplate" or "ControlTemplate")
             {
                 return null;
             }
@@ -191,6 +191,10 @@ internal sealed partial class LanguageCatalog
     internal string? ProjectDirectory { get; private set; }
     internal IReadOnlyList<string> ProjectFiles => projectFiles;
     internal ProjectSymbolIndex? Index { get; set; }
+    internal ComponentBinding? InheritedBinding { get; set; }
+    internal string? ModelName(FleckDocument document) => document.Model ?? InheritedBinding?.Model;
+    internal string? BindingPrefix(FleckDocument.Tag tag, string attribute) =>
+        BindingResolver.Context(tag, attribute) is { } local ? InheritedBinding?.Prefix + local : null;
     internal IEnumerable<JsonObject> ModelDefinitions(string name)
     {
         if (Model(name).Data?["source"] is JsonObject source && IsSource(source))

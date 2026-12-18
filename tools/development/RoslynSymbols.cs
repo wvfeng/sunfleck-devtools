@@ -59,10 +59,34 @@ internal sealed class RoslynSymbols(IReadOnlyList<string> files, bool trusted) :
         reason ??= !trusted ? "Workspace trust required for MSBuild." :
             projects.Length > 1 ? "Select a project in fleck.project.json." : "Project not found.";
         origin = "roslyn-source";
+        string sourceRoot = selected is not null && File.Exists(selected) ? Path.GetDirectoryName(selected)! : project.Project;
+        if (Directory.EnumerateFiles(sourceRoot, "*.csproj").Skip(1).Any())
+        {
+            reason += " Source analysis cannot distinguish projects sharing a directory.";
+            return [];
+        }
+        var paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var otherProjects = files.Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            .Select(f => Path.GetDirectoryName(f)!).Where(dir => !paths.Equals(dir, sourceRoot)).ToHashSet(paths);
+        bool InSourceProject(string file)
+        {
+            for (var directory = Path.GetDirectoryName(file); directory is not null; directory = Path.GetDirectoryName(directory))
+            {
+                if (paths.Equals(directory, sourceRoot))
+                {
+                    return true;
+                }
+                if (otherProjects.Contains(directory))
+                {
+                    break;
+                }
+            }
+            return false;
+        }
         var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Append(typeof(Sunfleck.Command).Assembly.Location)
             .Distinct().Select(path => MetadataReference.CreateFromFile(path));
-        var trees = files.Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && File.Exists(f))
+        var trees = files.Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && InSourceProject(f) && File.Exists(f))
             .Select(f => CSharpSyntaxTree.ParseText(File.ReadAllText(f), path: f, cancellationToken: token));
         return [CSharpCompilation.Create("FleckModels", trees, references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))];

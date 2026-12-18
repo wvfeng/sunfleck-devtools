@@ -66,6 +66,8 @@ internal static class ClangApi
     [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
     internal static extern Cursor clang_getCursorSemanticParent(Cursor cursor);
     [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern Cursor clang_getCanonicalCursor(Cursor cursor);
+    [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
     internal static extern Cursor clang_getCursorReferenced(Cursor cursor);
     [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
     internal static extern Cursor clang_getCursorDefinition(Cursor cursor);

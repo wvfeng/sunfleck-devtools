@@ -15,7 +15,7 @@ internal static class Program
     {
         try
         {
-            if (args.Length == 6 && args[0] == "clang-worker")
+            if (args.Length is 6 or 7 && args[0] == "clang-worker")
             {
                 return ClangWorker.Run(args);
             }

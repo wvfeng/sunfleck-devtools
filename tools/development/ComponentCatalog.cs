@@ -190,7 +190,8 @@ internal sealed partial class LanguageCatalog
         // Component hosts use the same visual-node attributes, including their
         // binding capabilities and declaration locations in the selected SDK.
         var host = elements["Panel"]["attributes"]!.AsArray();
-        foreach (var name in new[] { "Id", "DataContext", "Template", "IsEnabled", "Visibility", "IsHitTestVisible", "IsFocusScope", "TabIndex", "IsTabStop", "FontFamily", "FontSize", "FontWeight", "FontStyle", "FontStretch", "Foreground", "TextAlignment", "TextWrapping", "TextTrimming", "LineHeight", "TextDecorations", "FlowDirection", "Height", "Width", "MinWidth", "MaxWidth", "MinHeight", "MaxHeight", "Margin", "HorizontalAlignment", "VerticalAlignment", "Weight", "Dock" }) {
+        foreach (var name in new[] { "Id", "DataContext", "Template", "IsEnabled", "Visibility", "IsHitTestVisible", "IsFocusScope", "TabIndex", "IsTabStop", "FontFamily", "FontSize", "FontWeight", "FontStyle", "FontStretch", "Foreground", "TextAlignment", "TextWrapping", "TextTrimming", "LineHeight", "TextDecorations", "FlowDirection", "Height", "Width", "MinWidth", "MaxWidth", "MinHeight", "MaxHeight", "Margin", "HorizontalAlignment", "VerticalAlignment", "Weight", "Dock",
+            "Grid.Row", "Grid.Column", "Grid.RowSpan", "Grid.ColumnSpan", "Panel.ZIndex", "Canvas.Left", "Canvas.Top" }) {
             if (name is not ("DataContext" or "Template")) {
                 result.Add(host.OfType<JsonObject>().Single(a => a["name"]!.GetValue<string>() == name).DeepClone());
             } else {
@@ -239,10 +240,16 @@ internal sealed partial class LanguageCatalog
             }
         }
     }
-    internal JsonObject? ComponentElement(FleckDocument.Tag tag, string? name = null) {
+    internal static (string Namespace, string Name)? ComponentKey(FleckDocument.Tag tag, string? name = null)
+    {
         name ??= tag.Name;
         int colon = name.IndexOf(':');
-        return Namespaces(tag).TryGetValue(colon < 0 ? "" : name[..colon], out var ns) ? componentTypes.GetValueOrDefault((ns, name[(colon + 1)..])) : null;
+        return Namespaces(tag).TryGetValue(colon < 0 ? "" : name[..colon], out var ns) ? (ns, name[(colon + 1)..]) : null;
+    }
+
+    internal JsonObject? ComponentElement(FleckDocument.Tag tag, string? name = null)
+    {
+        return ComponentKey(tag, name) is { } key ? componentTypes.GetValueOrDefault(key) : null;
     }
     internal JsonObject? BindingOwner(FleckDocument document, FleckDocument.Tag tag, string relativeSource) {
         if (relativeSource == "Self")

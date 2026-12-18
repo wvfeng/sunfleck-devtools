@@ -314,7 +314,7 @@ internal static class LanguageFeatures
             return items;
         }
         int word = offset;
-        while (word > nameEnd && (char.IsAsciiLetterOrDigit(document.Text[word - 1]) || document.Text[word - 1] == '_'))
+        while (word > nameEnd && (char.IsAsciiLetterOrDigit(document.Text[word - 1]) || document.Text[word - 1] is '_' or '.'))
         {
             word--;
         }
@@ -444,7 +444,7 @@ internal static class LanguageFeatures
             }
             return new JsonObject
             {
-                ["contents"] = new JsonObject { ["kind"] = "plaintext", ["value"] = $"{document.Model}.{binding.Path.Value}\n{value}" + (uncertainty is null ? "" : "\n" + uncertainty) },
+                ["contents"] = new JsonObject { ["kind"] = "plaintext", ["value"] = $"{catalog.ModelName(document)}.{catalog.BindingPrefix(binding.Tag, binding.Attribute.Name)}{binding.Path.Value}\n{value}" + (uncertainty is null ? "" : "\n" + uncertainty) },
                 ["range"] = document.Range(binding.Path.Start, binding.Path.Start + binding.Path.Value.Length)
             };
         }
@@ -892,7 +892,7 @@ internal static class LanguageFeatures
                 }
                 var property = model["properties"]!.AsArray().FirstOrDefault(property => property!["path"]!.GetValue<string>() == path.Value)?.AsObject();
                 if (model["sourceOnly"] is not null && path.Value.LastIndexOf('.') is > 0 and var dot &&
-                    catalog.Index?.ContextModel(BindingResolver.Context(tag, attribute.Name) + path.Value[..dot]) is { } nested)
+                    catalog.Index?.ContextModel(catalog.BindingPrefix(tag, attribute.Name) + path.Value[..dot]) is { } nested)
                 {
                     model = nested;
                     string leaf = path.Value[(dot + 1)..];
@@ -910,7 +910,8 @@ internal static class LanguageFeatures
                         continue;
                     }
 
-                    Add(path.Start, path.Start + path.Value.Length, "path_missing", catalog.Localize($"模型 {document.Model} 未导出路径 {path.Value}。", $"Model {document.Model} does not export path {path.Value}."), severity);
+                    var bindingModelName = catalog.ModelName(document);
+                    Add(path.Start, path.Start + path.Value.Length, "path_missing", catalog.Localize($"模型 {bindingModelName} 未导出路径 {path.Value}。", $"Model {bindingModelName} does not export path {path.Value}."), severity);
                     continue;
                 }
                 string mode = Option(parts, "Mode", "Default");

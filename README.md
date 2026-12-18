@@ -16,7 +16,9 @@ Visual Studio 通过解决方案打开，VS Code 的打包说明见 [扩展 READ
 
 补发已有标签时，在 GitHub Actions 从默认分支运行 **Publish editor extensions**，将 `release_tag` 填为已有标签，并将 `editor` 保持为 `auto`。工作流会从该标签的提交构建并上传资产。留空 `release_tag` 时可手动验证构建，生成的 VSIX 可在 Actions 中下载。
 
-工作流用 SUNFLECK_SDK_TAG 选择 Core SDK。默认 v1.0.4 是本次配套发布的目标标签，发布前须确认该标签已存在，或指定含 Model 命名空间的实际 SDK 标签。工作流会先运行命名空间测试。私有 Core 仓库可配置只读的 SUNFLECK_CORE_READ_TOKEN。
+编辑器 1.0.4 配套 Core SDK `v1.0.3`。工作流按手动输入 `sdk_tag`、仓库变量 `SUNFLECK_SDK_TAG`、默认 `v1.0.3` 的顺序选取 SDK，解包后先运行 Model 命名空间测试。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
+
+发布编辑器前，先确认配套 Core Release 已提供 Windows x64、Linux x64 和 macOS ARM64 的 SDK，再以留空 `release_tag` 的方式运行编辑器构建矩阵，检查产物和加载的语言服务版本。Windows 的构建、宿主与标准安装结果见 [模型语义验收](tests/development/SEMANTICS.md)。
 
 组件生成器与服务需配套使用 Roslyn 5.0。构建 Core 组件生成器时使用 .NET SDK 10.0.1xx。若旧 SDK 的生成器是用 .NET 11 编译的，需要先重建配套生成器。
 
@@ -31,3 +33,5 @@ Visual Studio 通过解决方案打开，VS Code 的打包说明见 [扩展 READ
 - 当前文件的运行时模型、sunfleck/setModels 和静态模型依次优先于源码。源码可导航不保证运行时已导出。动态注册、继承关系不完整或数据上下文未知时，按状态提示核对绑定。嵌套命令仅供导航，C++ 生成器仍只支持直接成员。
 
 Visual Studio 扩展通过 VCCodeModel 查询可用的 vcxproj，Open Folder 或 CMake 缺少相应接口时返回不可用。Visual Studio 默认只进行源文件分析。需要使用 MSBuild 或 LLVM 时，在用户环境变量 SUNFLECK_TRUSTED_PROJECTS 中填写信任的工程根目录绝对路径，多个目录用分号分隔，重启语言客户端后生效。只匹配指定目录。协议和测试步骤见 [语义测试](tests/development/SEMANTICS.md)。
+
+Visual Studio 可通过用户环境变量 `SUNFLECK_LIBCLANG_PATH` 显式指定 libclang 文件或安装目录，优先于自动发现；修改后重新打开解决方案或文件夹。留空时沿用 `LIBCLANG_PATH`、`LLVM_HOME`、PATH 和标准安装目录。显式路径不可用时保留原生桥接能力并报告降级，不从工程文件加载动态库。

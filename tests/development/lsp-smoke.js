@@ -35,10 +35,13 @@ async function main() {
             } else if (q.kind === 'definition' && q.name === 'act_projects') {
                 symbols.push(symbol('act_projects', 'implementation', 2, 15, cpp));
             }
-            return { symbols, complete: false, origin: 'fixture' };
+            return { symbols, complete: false, origin: symbols.length ? 'fixture' : null,
+                reason: symbols.length ? undefined : 'Native symbol backend unavailable.' };
         });
         const reply = () => writeFrame({ id: message.id, result: { generation: project.generation, results } });
-        if (hold) { held = reply; } else { reply(); }
+        if (hold) { held = reply; }
+        else if (queries.some(q => q.name === 'UnavailableModel')) { setTimeout(reply, 30); }
+        else { reply(); }
     }
     const broken = process.env.SUNFLECK_BROKEN_CLANG && path.join(fixture, 'libclang.dll');
     if (broken) {
@@ -88,7 +91,7 @@ async function main() {
                 }
                 const key = message.id === undefined ? message.method : message.id;
                 const pending = waiting.get(key);
-                if (pending) {
+                if (pending && pending.accepts(message.params)) {
                     clearTimeout(pending.timeout);
                     waiting.delete(key);
                     if (message.error) {
@@ -102,13 +105,13 @@ async function main() {
             fail(error);
         }
     });
-    function wait(key) {
+    function wait(key, accepts = () => true) {
         return new Promise((resolve, reject) => {
             const timeout = setTimeout(() => {
                 waiting.delete(key);
                 reject(new Error(`Timed out waiting for ${key}: ${stderr}`));
             }, 30000);
-            waiting.set(key, { resolve, reject, timeout });
+            waiting.set(key, { resolve, reject, timeout, accepts });
         });
     }
     function send(method, params, id) {
@@ -128,7 +131,7 @@ async function main() {
     try {
         const initialized = await request('initialize', {
             capabilities: { textDocument: { completion: { completionItem: { snippetSupport: true } } } },
-            initializationOptions: { trusted: true, libclangPath: broken, symbolBridge: process.env.SUNFLECK_LEGACY === '1' ? undefined :
+            initializationOptions: { trusted: true, libclangPath: broken || process.env.SUNFLECK_TEST_CLANG, symbolBridge: process.env.SUNFLECK_LEGACY === '1' ? undefined :
                 { version: 1, capabilities: ['type', 'definition', 'typeDefinition', 'hover'] }, modelFiles: [model], language: 'en' }
         });
         assert.equal(initialized.capabilities.positionEncoding, 'utf-16');
@@ -156,7 +159,7 @@ async function main() {
         const windowText = '<Window xmlns="urn:sunfleck:v1" Model="Desktop" CornerMode="Adaptive"><Grid/></Window>';
         const windowDoc = { uri: pathToFileURL(view).href };
         const at = token => ({ textDocument: windowDoc, position: { line: 0, character: windowText.indexOf(token) + 2 } });
-        const opened = wait('textDocument/publishDiagnostics');
+        const opened = wait('textDocument/publishDiagnostics', p => p.uri === windowDoc.uri && p.version === 1);
         send('textDocument/didOpen', { textDocument: { ...windowDoc, version: 1, languageId: 'fleck', text: windowText } });
         assert.deepEqual((await opened).diagnostics, []);
         const desktop = await request('textDocument/definition', at('Desktop'));
@@ -174,6 +177,96 @@ async function main() {
         }
         assert.equal(desktop.uri, pathToFileURL(header).href);
         assert.deepEqual(desktop.range.start, { line: 4, character: 7 });
+
+        async function withPage(folder, text, verify) {
+            const document = { uri: pathToFileURL(path.join(folder, 'Page.fleck')).href };
+            const opening = wait('textDocument/publishDiagnostics', p => p.uri === document.uri && p.version === 1);
+            send('textDocument/didOpen', { textDocument: { ...document, version: 1, languageId: 'fleck', text } });
+            await opening;
+            const definition = name => request('textDocument/definition', {
+                textDocument: document, position: { line: 0, character: text.indexOf(name) + 1 }
+            });
+            try {
+                await verify(definition);
+            } finally {
+                const closing = wait('textDocument/publishDiagnostics', p => p.uri === document.uri && p.version === undefined);
+                send('textDocument/didClose', { textDocument: document });
+                await closing;
+            }
+        }
+        if (process.env.SUNFLECK_TEST_CLANG) {
+            for (const project of ['native-a', 'native-b']) {
+                const folder = path.join(fixture, project);
+                fs.mkdirSync(folder);
+                fs.writeFileSync(path.join(folder, 'fleck.project.json'), '{"language":"cpp","compileCommands":"compile_commands.json"}');
+                fs.writeFileSync(path.join(folder, 'Model.h'),
+                    'namespace Example { struct Base { void Run(); }; struct SplitModel : Base { void Other(); }; }');
+                fs.writeFileSync(path.join(folder, 'SplitModel.cpp'), '#include "Model.h"\n');
+                fs.writeFileSync(path.join(folder, 'Commands.cpp'), '#include "Model.h"\nvoid Example::Base::Run() {}\n');
+                fs.writeFileSync(path.join(folder, 'Other.cpp'), '#include "Model.h"\nvoid Example::SplitModel::Other() {}\n');
+                fs.writeFileSync(path.join(folder, 'compile_commands.json'), JSON.stringify(
+                    ['SplitModel.cpp', 'Commands.cpp', 'Other.cpp'].map(file => ({
+                        directory: folder, file: path.join(folder, file), arguments: ['clang++', '-std=c++17', '-c', file]
+                    }))));
+            }
+            for (const project of ['native-a', 'native-b', 'native-a']) {
+                const folder = path.join(fixture, project);
+                await withPage(folder, '<Window xmlns="urn:sunfleck:v1" xmlns:m="cpp-namespace:Example" Model="m:SplitModel"><StackPanel>' +
+                    '<Button Command="{Binding Run}"/><Button Command="{Binding Other}"/></StackPanel></Window>', async definition => {
+                    assert.equal((await definition('SplitModel'))?.uri, pathToFileURL(path.join(folder, 'Model.h')).href);
+                    for (const [name, file] of [['Run', 'Commands.cpp'], ['Other', 'Other.cpp']]) {
+                        const location = await definition(name);
+                        assert.equal(location?.uri, pathToFileURL(path.join(folder, file)).href, JSON.stringify(location));
+                        assert.equal(location.range.start.line, 1);
+                    }
+                });
+            }
+            console.log('C++ split translation units and sibling project isolation passed');
+        }
+        if (process.env.SUNFLECK_REQUIRE_MSBUILD) {
+            const folder = path.join(fixture, 'managed');
+            fs.mkdirSync(path.join(folder, 'dependency'), { recursive: true });
+            const projectXml = contents => '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework>' +
+                '<EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup>' + contents + '</ItemGroup></Project>';
+            fs.writeFileSync(path.join(folder, 'dependency', 'Shared.csproj'), projectXml('<Compile Include="Shared.cs"/>'));
+            fs.writeFileSync(path.join(folder, 'dependency', 'Shared.cs'), 'namespace Reference; public class Shared { public string Caption { get; } = ""; }');
+            for (const name of ['Alpha', 'Beta']) {
+                fs.writeFileSync(path.join(folder, name + '.csproj'), projectXml(
+                    '<Compile Include="' + name + '.cs"/><ProjectReference Include="dependency/Shared.csproj"/>'));
+                fs.writeFileSync(path.join(folder, name + '.cs'),
+                    'namespace Example; public class Reused : Reference.Shared { public int Count { get; } }');
+            }
+            const settings = path.join(folder, 'fleck.project.json');
+            fs.writeFileSync(settings, JSON.stringify({ language: 'csharp', project: 'Alpha.csproj' }));
+            await withPage(folder, '<Window xmlns="urn:sunfleck:v1" Model="Example.Reused"><StackPanel>' +
+                '<TextBlock Text="{Binding Count}"/><TextBlock Text="{Binding Caption}"/></StackPanel></Window>', async definition => {
+                for (const project of ['Alpha', 'Beta', 'Alpha']) {
+                    assert.equal((await definition('Reused'))?.uri, pathToFileURL(path.join(folder, project + '.cs')).href);
+                    assert.equal((await definition('Count'))?.uri, pathToFileURL(path.join(folder, project + '.cs')).href);
+                    assert.equal((await definition('Caption'))?.uri, pathToFileURL(path.join(folder, 'dependency', 'Shared.cs')).href);
+                    fs.writeFileSync(settings, JSON.stringify({ language: 'csharp', project: (project === 'Alpha' ? 'Beta' : 'Alpha') + '.csproj' }));
+                    send('workspace/didChangeWatchedFiles', { changes: [{ uri: pathToFileURL(settings).href, type: 2 }] });
+                }
+            });
+            console.log('C# explicit project switching and referenced source passed');
+        }
+
+        // An asynchronous empty result must replace the initial indexing hint,
+        // even when no backend supplied symbols or a complete model.
+        const unavailableDoc = { uri: pathToFileURL(path.join(path.dirname(view), 'Unavailable.fleck')).href };
+        const indexing = wait('textDocument/publishDiagnostics', p => p.uri === unavailableDoc.uri && p.version === 1);
+        send('textDocument/didOpen', { textDocument: { ...unavailableDoc, version: 1, languageId: 'fleck',
+            text: '<Window xmlns="urn:sunfleck:v1" Model="UnavailableModel"><TextBlock Text="{Binding Missing}"/></Window>' } });
+        assert.match((await indexing).diagnostics.find(d => d.code === 'model_uncertain').message, /index is incomplete/);
+        const unavailable = await wait('textDocument/publishDiagnostics', p => p.uri === unavailableDoc.uri && p.version === 1);
+        assert.equal(unavailable.uri, unavailableDoc.uri);
+        const unavailableStatus = await request('sunfleck/status', {});
+        const backendReason = unavailableStatus.projects.find(p => p.model === 'UnavailableModel').reason;
+        assert.ok(backendReason);
+        assert.equal(unavailable.diagnostics.find(d => d.code === 'model_uncertain').message, backendReason);
+        const unavailableClosed = wait('textDocument/publishDiagnostics', p => p.uri === unavailableDoc.uri && p.version === undefined);
+        send('textDocument/didClose', { textDocument: unavailableDoc });
+        await unavailableClosed;
 
         fs.writeFileSync(cpp, 'void other::Desktop::act_projects() {}\nvoid Desktop::act_projects() {}');
         const commands = windowText.replace('<Grid/>', '<StackPanel>' +
@@ -237,8 +330,9 @@ async function main() {
         let version = 0;
         const vectorsDoc = { uri: pathToFileURL(path.join(fixture, 'vectors.fleck')).href };
         for (const { text: sample, model: expected } of require('./model-namespaces')) {
-            const ready = wait('textDocument/publishDiagnostics');
-            if (++version === 1) {
+            version++;
+            const ready = wait('textDocument/publishDiagnostics', p => p.uri === vectorsDoc.uri && p.version === version);
+            if (version === 1) {
                 send('textDocument/didOpen', { textDocument: { ...vectorsDoc, version, languageId: 'fleck', text: sample } });
             } else {
                 send('textDocument/didChange', { textDocument: { ...vectorsDoc, version }, contentChanges: [{ text: sample }] });
@@ -249,9 +343,57 @@ async function main() {
             const indexed = info.projects.filter(p => p.project.Document === vectorsDoc.uri);
             assert.deepEqual(indexed.map(p => p.model), expected ? [expected] : [], sample + JSON.stringify(info));
         }
-        const closingVectors = wait('textDocument/publishDiagnostics');
+        const closingVectors = wait('textDocument/publishDiagnostics', p => p.uri === vectorsDoc.uri && p.version === undefined);
         send('textDocument/didClose', { textDocument: vectorsDoc });
         await closingVectors;
+
+        const componentFile = path.join(path.dirname(view), 'Commands.fleck');
+        const hostFile = path.join(path.dirname(view), 'ComponentHost.fleck');
+        const componentDoc = { uri: pathToFileURL(componentFile).href };
+        const hostDoc = { uri: pathToFileURL(hostFile).href };
+        const componentText = '<UserControl xmlns="urn:sunfleck:v1" Namespace="urn:test:views" Class="Commands">' +
+            '<Button Command="{Binding Run}"/></UserControl>';
+        fs.writeFileSync(componentFile, componentText);
+        fs.writeFileSync(path.join(path.dirname(view), 'Shell.fleck'),
+            '<UserControl xmlns="urn:sunfleck:v1" xmlns:c="urn:test:views" Namespace="urn:test:views" Class="Shell">' +
+            '<c:Commands/></UserControl>');
+        const hostText = '<Window xmlns="urn:sunfleck:v1" xmlns:views="urn:test:views" Model="ComponentModel"><Grid>' +
+            '<views:Shell Grid.Row="1" Grid.RowSpan="2" DataContext="{Binding Child}"/>' +
+            '<views:Shell Grid.Column="1" DataContext="{Binding Child}"/></Grid></Window>';
+        fs.writeFileSync(hostFile, hostText);
+        const componentModels = [{ name: 'ComponentModel', properties: [
+            { path: 'Child', type: 'model', writable: false },
+            { path: 'Child.Run', type: 'command', writable: false, source: { uri: desktop.uri, line: 10, column: 10 } },
+            { path: 'Other', type: 'model', writable: false }
+        ] }];
+        await request('sunfleck/setModels', { models: componentModels });
+        const componentAt = delta => ({ textDocument: componentDoc, position: { line: 0, character: componentText.indexOf('Run') + delta } });
+        const expectDiagnostics = (doc, predicate) => wait('textDocument/publishDiagnostics', p =>
+            p.uri === doc.uri && predicate(p.diagnostics));
+        const componentOpened = expectDiagnostics(componentDoc, d => d.length === 0);
+        send('textDocument/didOpen', { textDocument: { ...componentDoc, version: 1, languageId: 'fleck', text: componentText } });
+        await componentOpened;
+        assert.equal((await request('textDocument/definition', componentAt(1)))?.uri, desktop.uri);
+        assert.ok((await request('textDocument/completion', componentAt(0))).some(item => item.label === 'Run'));
+        assert.match((await request('textDocument/hover', componentAt(1))).contents.value, /ComponentModel\.Child\.Run/);
+        const hostOpened = expectDiagnostics(hostDoc, () => true);
+        send('textDocument/didOpen', { textDocument: { ...hostDoc, version: 1, languageId: 'fleck', text: hostText } });
+        assert.ok(!(await hostOpened).diagnostics.some(d => d.code === 'unknown_attribute'));
+        const ambiguous = expectDiagnostics(componentDoc, d => d.some(item =>
+            item.code === 'model_uncertain' && item.message.includes('No unique model context')));
+        send('textDocument/didChange', { textDocument: { ...hostDoc, version: 2 },
+            contentChanges: [{ text: hostText.replace('Grid.Column="1" DataContext="{Binding Child}', 'Grid.Column="1" DataContext="{Binding Other}') }] });
+        assert.equal((await ambiguous).diagnostics.some(item => item.code === 'path_missing'), false);
+        assert.equal(await request('textDocument/definition', componentAt(1)), null);
+        const restored = expectDiagnostics(componentDoc, d => d.length === 0);
+        send('textDocument/didClose', { textDocument: hostDoc });
+        await restored;
+        assert.equal((await request('textDocument/definition', componentAt(1)))?.uri, desktop.uri);
+        const componentClosed = expectDiagnostics(componentDoc, d => d.length === 0);
+        send('textDocument/didClose', { textDocument: componentDoc });
+        await componentClosed;
+        await request('sunfleck/setModels', { models: [] });
+
         const csRoot = path.join(fixture, '模型');
         fs.mkdirSync(csRoot);
         fs.writeFileSync(path.join(csRoot, 'fleck.project.json'), JSON.stringify({ language: 'csharp', project: 'Example.csproj' }));
@@ -353,22 +495,24 @@ async function main() {
         const malformed = path.join(fixture, 'malformed.fleckmodel.json');
         fs.writeFileSync(alternate, JSON.stringify(configured));
         fs.writeFileSync(malformed, '{invalid');
-        async function configure(files) {
-            const next = wait('textDocument/publishDiagnostics');
+        async function configure(files, accepts = diagnostics => diagnostics.length === 0) {
+            const next = wait('textDocument/publishDiagnostics', p => p.uri === uri && accepts(p.diagnostics));
             send('workspace/didChangeConfiguration', { settings: { sunfleck: { modelFiles: files } } });
             return (await next).diagnostics;
         }
-        assert.ok((await configure([model, alternate, malformed])).some(item =>
+        assert.ok((await configure([model, alternate, malformed], d => d.some(item =>
+            item.code === 'model_uncertain' && item.message.includes('Multiple metadata files')))).some(item =>
             item.code === 'model_uncertain' && item.message.includes('Multiple metadata files')));
-        const dynamic = wait('textDocument/publishDiagnostics');
+        const dynamic = wait('textDocument/publishDiagnostics', p => p.uri === uri && p.diagnostics.length === 0);
         await request('sunfleck/setModels', { models: configured.models });
         assert.deepEqual((await dynamic).diagnostics, []);
-        const reset = wait('textDocument/publishDiagnostics');
+        const reset = wait('textDocument/publishDiagnostics', p => p.uri === uri && p.diagnostics.some(d => d.code === 'model_uncertain'));
         await request('sunfleck/setModels', { models: [] });
         assert.ok((await reset).diagnostics.some(item => item.code === 'model_uncertain'));
         configured.assembly = path.join(fixture, 'missing.dll');
         fs.writeFileSync(alternate, JSON.stringify(configured));
-        assert.ok((await configure([alternate, malformed])).some(item =>
+        assert.ok((await configure([alternate, malformed], d => d.some(item =>
+            item.code === 'model_uncertain' && item.message.includes('stale')))).some(item =>
             item.code === 'model_uncertain' && item.message.includes('stale')));
         assert.deepEqual(await configure([model, malformed]), []);
         const projectA = pathToFileURL(path.join(fixture, 'project-a')).href;
@@ -382,14 +526,14 @@ async function main() {
         await request('textDocument/documentSymbol', { textDocument: { uri } });
         for (const [project, binding] of [[projectA, 'Counter.Value'], [projectB, 'Counter.Other']]) {
             const scopedUri = project + '/counter.fleck';
-            const pending = wait('textDocument/publishDiagnostics');
+            const pending = wait('textDocument/publishDiagnostics', p => p.uri === scopedUri);
             send('textDocument/didOpen', { textDocument: {
                 uri: scopedUri, version: 1, languageId: 'fleck', text: text.replace('Counter.Value', binding)
             } });
             const report = await pending;
             assert.equal(report.uri, scopedUri);
             assert.deepEqual(report.diagnostics, []);
-            const closed = wait('textDocument/publishDiagnostics');
+            const closed = wait('textDocument/publishDiagnostics', p => p.uri === scopedUri);
             send('textDocument/didClose', { textDocument: { uri: scopedUri } });
             await closed;
         }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -5,19 +6,21 @@ using static Sunfleck.Development.ClangApi;
 
 namespace Sunfleck.Development;
 
-internal sealed class ClangWorker(string root, string page)
+internal sealed class ClangWorker(string root, string page, SymbolQuery[] definitions)
 {
     private const int Struct = 2, Class = 4, Field = 6, Function = 8, Variable = 9, Method = 21, Namespace = 22,
         Base = 44, Reference = 101, Member = 102, Call = 103, Literal = 109, Initializer = 119;
     private readonly Dictionary<string, LanguageSymbol> symbols = [];
     private readonly Dictionary<string, HashSet<string>> bases = [];
     private readonly Dictionary<string, string[]> lines = [];
+    private readonly Dictionary<SymbolSource, LanguageSymbol> implementations = [];
 
     internal static int Run(string[] args)
     {
         var handle = NativeLibrary.Load(args[1]);
         NativeLibrary.SetDllImportResolver(typeof(ClangApi).Assembly, (name, _, _) => name == "libclang" ? handle : 0);
-        var worker = new ClangWorker(args[3], args[5]);
+        var queries = args.Length == 7 ? JsonSerializer.Deserialize<SymbolQuery[]>(args[6]) ?? [] : [];
+        var worker = new ClangWorker(args[3], args[5], queries);
         worker.ReadDatabase(args[2], args[4]);
         Console.Write(JsonSerializer.Serialize(worker.Result()));
         return 0;
@@ -25,6 +28,10 @@ internal sealed class ClangWorker(string root, string page)
 
     private SymbolResult Result()
     {
+        if (definitions.Length != 0)
+        {
+            return new(implementations.Values.ToArray(), Origin: "libclang");
+        }
         var rows = symbols.Values.ToList();
         foreach (var owner in bases.Keys)
         {
@@ -70,8 +77,13 @@ internal sealed class ClangWorker(string root, string page)
                 .Select(i => clang_CompileCommands_getCommand(commands, i))
                 .OrderByDescending(c => Path.GetFileNameWithoutExtension(clang_CompileCommand_getFilename(c).ToString())
                     .Equals(page.Split("::").Last(), StringComparison.OrdinalIgnoreCase));
+            var clock = Stopwatch.StartNew();
             foreach (var command in entries)
             {
+                if (definitions.Length != 0 && clock.Elapsed >= TimeSpan.FromSeconds(14))
+                {
+                    break;
+                }
                 string directory = clang_CompileCommand_getDirectory(command).ToString();
                 string source = Path.GetFullPath(clang_CompileCommand_getFilename(command).ToString(), directory);
                 if (!InProject(source) || !File.Exists(source) || (language == "c") != (Path.GetExtension(source) == ".c"))
@@ -103,7 +115,11 @@ internal sealed class ClangWorker(string root, string page)
                         {
                             continue;
                         }
-                        if (language == "c" && cursor.Kind == Function && clang_isCursorDefinition(cursor) != 0)
+                        if (definitions.Length != 0)
+                        {
+                            FindDefinitions(cursor);
+                        }
+                        else if (language == "c" && cursor.Kind == Function && clang_isCursorDefinition(cursor) != 0)
                         {
                             Registrations(cursor);
                         }
@@ -117,7 +133,7 @@ internal sealed class ClangWorker(string root, string page)
                 {
                     clang_disposeTranslationUnit(unit);
                 }
-                if (language == "cpp" && symbols.Values.Any(s => s.Owner == page && s.Kind == "type"))
+                if (definitions.Length == 0 && language == "cpp" && symbols.Values.Any(s => s.Owner == page && s.Kind == "type"))
                 {
                     break;
                 }
@@ -180,6 +196,29 @@ internal sealed class ClangWorker(string root, string page)
     {
         var relative = Path.GetRelativePath(root, file);
         return !Path.IsPathRooted(relative) && relative.Split(Path.DirectorySeparatorChar)[0] is not (".." or "out" or "build" or ".git");
+    }
+
+    private void FindDefinitions(Cursor cursor)
+    {
+        if (cursor.Kind is Namespace or Struct or Class)
+        {
+            foreach (var child in Children(cursor))
+            {
+                FindDefinitions(child);
+            }
+            return;
+        }
+        if (cursor.Kind != Method || clang_isCursorDefinition(cursor) == 0)
+        {
+            return;
+        }
+        var name = Name(cursor);
+        if (definitions.Any(q => q.Name == name) && Source(clang_getCanonicalCursor(cursor)) is { } declaration &&
+            definitions.Any(q => q.Name == name && SymbolSource.Same(q.Source, declaration)) && Source(cursor) is { } location)
+        {
+            implementations.TryAdd(location, new(name, Qualified(clang_getCursorSemanticParent(cursor)), "method",
+                location, Implementation: true, Declaration: declaration));
+        }
     }
 
     private SymbolSource? Source(Cursor cursor)
@@ -300,7 +339,7 @@ internal sealed class ClangWorker(string root, string page)
         string access = clang_getCXXAccessSpecifier(cursor) switch { 1 => "public", 2 => "protected", _ => "private" };
         symbols[id] = new(Name(cursor), Qualified(clang_getCursorSemanticParent(cursor)), method ? "method" : "field",
             source, result, clang_getCursorDisplayName(cursor).ToString(), access, !method && clang_isConstQualifiedType(type) == 0,
-            modes, value, readable, implementation);
+            modes, value, readable, implementation, method && implementation ? Source(clang_getCanonicalCursor(cursor)) : null);
     }
 
     private void Registrations(Cursor function)
