@@ -46,7 +46,9 @@ internal sealed partial class LanguageCatalog
         for (var owner = tag.Parent; owner is not null; owner = owner.Parent) {
             if (owner.Name == "Style" && owner.Find("TargetType") is { } type &&
                 elements.TryGetValue(type.Value, out var element))
+            {
                 return element["attributes"]!.AsArray().OfType<JsonObject>().Where(p => p["triggerSource"]?.GetValue<bool>() == true);
+            }
         }
         return [];
     }
@@ -60,7 +62,11 @@ internal sealed partial class LanguageCatalog
             if (!Namespaces(tag).TryGetValue(name[..colon], out var ns) || ns != "urn:sunfleck:v1") { return null; }
             name = name[(colon + 1)..];
         }
-        if (tag.Parent is null && name == "ResourceDictionary") return Schema["styleObjects"]?[name]?.AsObject();
+        if (tag.Parent is null && name == "ResourceDictionary")
+        {
+            return Schema["styleObjects"]?[name]?.AsObject();
+        }
+
         if (document.InTemplate(tag))
         {
             var template = Schema["templateElements"]!;
@@ -85,22 +91,38 @@ internal sealed partial class LanguageCatalog
         if (tag.Parent is { } container && Schema["itemObjects"] is JsonObject itemObjects)
         {
             if (name == "Binding" && container.Name == "MultiBinding" ||
-                name == "MultiBinding" && container.Name.Contains('.')) return itemObjects[name]?.AsObject();
+                name == "MultiBinding" && container.Name.Contains('.'))
+            {
+                return itemObjects[name]?.AsObject();
+            }
+
             if (name.StartsWith(container.Name + ".",StringComparison.Ordinal) &&
                 Attribute(document,container,name[(container.Name.Length+1)..])?["binding"]?.GetValue<bool>() == true)
+            {
                 return new JsonObject { ["name"] = name };
-            if (name == "DataGrid.Columns" && container.Name == "DataGrid") return new JsonObject { ["name"] = name };
+            }
+
+            if (name == "DataGrid.Columns" && container.Name == "DataGrid")
+            {
+                return new JsonObject { ["name"] = name };
+            }
+
             if (name == "DataGridTextColumn" && container.Name == "DataGrid.Columns" ||
                 name == "HierarchicalDataTemplate" && container.Name == "TreeView.ItemTemplate" ||
                 name == "DataTemplate" && container.Name.EndsWith(".ItemTemplateSelector",StringComparison.Ordinal))
+            {
                 return itemObjects[name]?.AsObject();
+            }
         }
         if (tag.Parent is { } itemOwner &&
             (name == itemOwner.Name + ".ItemTemplate" && itemOwner.Name is "ListView" or "ComboBox" or "ItemsControl" or "TreeView" or "DataGrid" ||
              name == itemOwner.Name + ".ItemTemplateSelector" && itemOwner.Name is "ListView" or "ItemsControl" ||
              name == "DataTemplate" && itemOwner.Name.EndsWith(".ItemTemplateSelector",StringComparison.Ordinal) ||
              name is "DataTemplate" or "HierarchicalDataTemplate" && itemOwner.Name.EndsWith(".ItemTemplate",StringComparison.Ordinal)))
+        {
             return new JsonObject { ["name"] = name };
+        }
+
         if (tag.Parent is { } visual && Schema["drawingObjects"] is JsonObject drawings)
         {
             if (DrawingChildren(visual.Name).Contains(name)) { return drawings[name]?.AsObject(); }
@@ -112,20 +134,49 @@ internal sealed partial class LanguageCatalog
         if (tag.Parent is { } owner && Schema["animationObjects"] is JsonObject animations)
         {
             if (name == owner.Name + ".Storyboard" || name == owner.Name + ".VisualStateGroups" || name == owner.Name + ".InputBindings" || name == owner.Name + ".CommandBindings") { return new JsonObject { ["name"] = name }; }
-            if (owner.Name.EndsWith(".InputBindings", StringComparison.Ordinal) && name == "PointerBinding") return animations[name]?.AsObject();
+            if (owner.Name.EndsWith(".InputBindings", StringComparison.Ordinal) && name == "PointerBinding")
+            {
+                return animations[name]?.AsObject();
+            }
+
             if (AnimationChild(owner.Name) == name) { return animations[name]?.AsObject(); }
         }
         if (tag.Parent is { } styleOwner && Schema["styleObjects"] is JsonObject styles)
         {
-            if (styleOwner.Name == "Style" && name == "Style.Triggers" || styleOwner.Name == "MultiTrigger" && name == "MultiTrigger.Conditions") return new JsonObject { ["name"] = name };
-            if (styleOwner.Name is "Style" or "Style.Triggers" && name is "Trigger" or "MultiTrigger" or "DataTrigger") return styles[name]?.AsObject();
+            if (styleOwner.Name == "Style" && name == "Style.Triggers" || styleOwner.Name == "MultiTrigger" && name == "MultiTrigger.Conditions")
+            {
+                return new JsonObject { ["name"] = name };
+            }
+
+            if (styleOwner.Name is "Style" or "Style.Triggers" && name is "Trigger" or "MultiTrigger" or "DataTrigger")
+            {
+                return styles[name]?.AsObject();
+            }
+
             if (name == styleOwner.Name + ".Resources" && !document.Theme)
+            {
                 return new JsonObject { ["name"] = name };
+            }
+
             if (styleOwner.Name == "ResourceDictionary" && name == "ResourceDictionary.MergedDictionaries")
+            {
                 return new JsonObject { ["name"] = name };
-            if (styleOwner.Name == "ResourceDictionary.MergedDictionaries" && name == "ResourceDictionary") return styles[name]?.AsObject();
-            if ((styleOwner.Name.EndsWith(".Resources", StringComparison.Ordinal) || styleOwner.Name == "ResourceDictionary") && styles[name] is JsonObject resource) return resource;
-            if (StyleChild(styleOwner.Name) == name) return styles[name]?.AsObject();
+            }
+
+            if (styleOwner.Name == "ResourceDictionary.MergedDictionaries" && name == "ResourceDictionary")
+            {
+                return styles[name]?.AsObject();
+            }
+
+            if ((styleOwner.Name.EndsWith(".Resources", StringComparison.Ordinal) || styleOwner.Name == "ResourceDictionary") && styles[name] is JsonObject resource)
+            {
+                return resource;
+            }
+
+            if (StyleChild(styleOwner.Name) == name)
+            {
+                return styles[name]?.AsObject();
+            }
         }
         return documents.GetValueOrDefault(name) ?? elements.GetValueOrDefault(name);
     }
@@ -174,16 +225,48 @@ internal sealed partial class LanguageCatalog
         {
             return ["Window", "UserControl", "ControlTemplate", "Theme", "ResourceDictionary"];
         }
-        if (parent.Name == "DataGrid.Columns") return ["DataGridTextColumn"];
-        if (parent.Name == "MultiBinding") return ["Binding"];
+        if (parent.Name == "DataGrid.Columns")
+        {
+            return ["DataGridTextColumn"];
+        }
+
+        if (parent.Name == "MultiBinding")
+        {
+            return ["Binding"];
+        }
+
         if (parent.Parent is { } owner && parent.Name.StartsWith(owner.Name + ".",StringComparison.Ordinal) &&
             Attribute(document,owner,parent.Name[(owner.Name.Length+1)..])?["binding"]?.GetValue<bool>() == true &&
-            DrawingChildren(parent.Name).Length == 0 && !IsTransformContainer(parent)) return ["MultiBinding"];
-        if (parent.Name == "TreeView.ItemTemplate") return ["HierarchicalDataTemplate"];
-        if (parent.Name.EndsWith(".ItemTemplateSelector",StringComparison.Ordinal)) return ["DataTemplate"];
-        if (parent.Name.EndsWith(".ItemTemplate",StringComparison.Ordinal)) return ["DataTemplate"];
-        if (parent.Name == "HierarchicalDataTemplate") return ["TextBlock"];
-        if (parent.Name == "DataTemplate") return elements.Keys.Concat(ComponentNames(parent));
+            DrawingChildren(parent.Name).Length == 0 && !IsTransformContainer(parent))
+        {
+            return ["MultiBinding"];
+        }
+
+        if (parent.Name == "TreeView.ItemTemplate")
+        {
+            return ["HierarchicalDataTemplate"];
+        }
+
+        if (parent.Name.EndsWith(".ItemTemplateSelector",StringComparison.Ordinal))
+        {
+            return ["DataTemplate"];
+        }
+
+        if (parent.Name.EndsWith(".ItemTemplate",StringComparison.Ordinal))
+        {
+            return ["DataTemplate"];
+        }
+
+        if (parent.Name == "HierarchicalDataTemplate")
+        {
+            return ["TextBlock"];
+        }
+
+        if (parent.Name == "DataTemplate")
+        {
+            return elements.Keys.Concat(ComponentNames(parent));
+        }
+
         if (parent.Name is "Window" or "UserControl" or "ControlTemplate")
         {
             return elements.Keys.Where(name => name is not ("DockSplit" or "DockGroup" or "DockDocument" or "DockTool")).Concat(ComponentNames(parent)).Append(parent.Name + ".Resources");
@@ -192,22 +275,66 @@ internal sealed partial class LanguageCatalog
         {
             return transforms.Select(pair => pair.Key);
         }
-        if (parent.Name.EndsWith(".Resources", StringComparison.Ordinal)) return ["Style", "Resource", "ResourceDictionary"];
-        if (parent.Name == "ResourceDictionary") return ["ResourceDictionary.MergedDictionaries", "Style", "Resource"];
-        if (parent.Name == "ResourceDictionary.MergedDictionaries") return ["ResourceDictionary"];
-        if (parent.Name == "Style") return ["Setter", "Style.Triggers", "Trigger", "MultiTrigger", "DataTrigger"];
-        if (parent.Name == "Style.Triggers") return ["Trigger", "MultiTrigger", "DataTrigger"];
-        if (parent.Name == "MultiTrigger") return ["MultiTrigger.Conditions", "Setter"];
-        if (StyleChild(parent.Name) is { } styleChild) return [styleChild];
-        if (parent.Name.EndsWith(".InputBindings", StringComparison.Ordinal)) return ["KeyBinding","PointerBinding"];
+        if (parent.Name.EndsWith(".Resources", StringComparison.Ordinal))
+        {
+            return ["Style", "Resource", "ResourceDictionary"];
+        }
+
+        if (parent.Name == "ResourceDictionary")
+        {
+            return ["ResourceDictionary.MergedDictionaries", "Style", "Resource"];
+        }
+
+        if (parent.Name == "ResourceDictionary.MergedDictionaries")
+        {
+            return ["ResourceDictionary"];
+        }
+
+        if (parent.Name == "Style")
+        {
+            return ["Setter", "Style.Triggers", "Trigger", "MultiTrigger", "DataTrigger"];
+        }
+
+        if (parent.Name == "Style.Triggers")
+        {
+            return ["Trigger", "MultiTrigger", "DataTrigger"];
+        }
+
+        if (parent.Name == "MultiTrigger")
+        {
+            return ["MultiTrigger.Conditions", "Setter"];
+        }
+
+        if (StyleChild(parent.Name) is { } styleChild)
+        {
+            return [styleChild];
+        }
+
+        if (parent.Name.EndsWith(".InputBindings", StringComparison.Ordinal))
+        {
+            return ["KeyBinding","PointerBinding"];
+        }
+
         if (AnimationChild(parent.Name) is { } child) { return [child]; }
         var drawing = DrawingChildren(parent.Name);
         if (drawing.Length > 0) { return drawing; }
         var children = Element(document, parent)?["children"]?.AsArray().Select(node => node!.GetValue<string>()).ToArray() ?? [];
         IEnumerable<string> result = children;
-        if (parent.Name is "ListView" or "ComboBox" or "ItemsControl" or "TreeView" or "DataGrid") result = result.Append(parent.Name + ".ItemTemplate");
-        if (parent.Name == "DataGrid") result = result.Append("DataGrid.Columns");
-        if (parent.Name is "ListView" or "ItemsControl") result = result.Append(parent.Name + ".ItemTemplateSelector");
+        if (parent.Name is "ListView" or "ComboBox" or "ItemsControl" or "TreeView" or "DataGrid")
+        {
+            result = result.Append(parent.Name + ".ItemTemplate");
+        }
+
+        if (parent.Name == "DataGrid")
+        {
+            result = result.Append("DataGrid.Columns");
+        }
+
+        if (parent.Name is "ListView" or "ItemsControl")
+        {
+            result = result.Append(parent.Name + ".ItemTemplateSelector");
+        }
+
         if (children.Length > 0 && !document.Theme) { result = result.Concat(ComponentNames(parent)); }
         if (!document.Theme && Attribute(document, parent, "RenderTransform") is not null)
         {
@@ -245,7 +372,11 @@ internal sealed partial class LanguageCatalog
                 }
             }
         }
-        if (tag.Name == "Style" && name == "x:Key") name = "Key";
+        if (tag.Name == "Style" && name == "x:Key")
+        {
+            name = "Key";
+        }
+
         return Element(document, tag)?["attributes"]?.AsArray().FirstOrDefault(attribute => attribute!["name"]!.GetValue<string>() == name)?.AsObject();
     }
 
@@ -356,13 +487,21 @@ internal sealed partial class LanguageCatalog
 
     internal (JsonObject? Data, string? Uncertainty) BindingModel(FleckDocument document, FleckDocument.Tag tag, string attribute)
     {
-        // DataContext itself reads its parent context. Other bindings read the
-        // context selected on this element. A model handle carries no static
-        // child-model schema; never diagnose it using the page's unrelated type.
-        for (var scope = attribute == "DataContext" ? tag.Parent : tag; scope is not null; scope = scope.Parent) {
-            if (scope.Name is "DataTemplate" or "HierarchicalDataTemplate" || scope.Find("DataContext") is not null)
-                return (null, Localize("此绑定使用局部 DataContext；嵌套模型元数据尚不可用，路径将在运行时验证。",
-                    "This binding uses a local DataContext. Nested model metadata is unavailable; the path is validated at runtime."));
+        string? prefix = BindingResolver.Context(tag, attribute);
+        if (prefix != "")
+        {
+            var root = Model(document.Model);
+            if (prefix is not null && root.Data?["sourceOnly"] is not null &&
+                Index?.ContextModel(prefix) is { } context)
+            {
+                return (context, root.Uncertainty);
+            }
+            return (null, Localize("此绑定使用局部 DataContext，路径将在运行时验证。",
+                "This binding uses a local DataContext. The path is validated at runtime."));
+        }
+        if (document.Model is null && Index?.Project.Language == "c" && Index.SourceModel is { } registered)
+        {
+            return (registered, Index.Root?.Reason);
         }
         return Model(document.Model);
     }
@@ -373,8 +512,26 @@ internal sealed partial class LanguageCatalog
             return runtime is not null ? (runtime, null) :
                 (null, Localize("当前源文件关联的运行时模型元数据存在冲突。", "Conflicting runtime model metadata for this source file."));
         }
+        if (name is not null && Index?.Project.Language == "csharp" && !name.Contains('.') && !models.ContainsKey(name))
+        {
+            var matches = models.Keys.Where(k => k.EndsWith("." + name, StringComparison.Ordinal)).ToArray();
+            if (matches.Length > 1)
+            {
+                return (null, Localize("模型名称不唯一，请使用限定名。", "Ambiguous model. Use a qualified name."));
+            }
+            name = matches.SingleOrDefault() ?? name;
+        }
         if (name is null || !models.TryGetValue(name, out var model))
         {
+            if (Index is { } index && name is not null)
+            {
+                if (index.Types.Length > 1)
+                {
+                    return (null, Localize("模型名称不唯一，请使用限定名。", "Ambiguous model. Use a qualified name."));
+                }
+                return (index.SourceModel, index.Root?.Complete == true && index.SourceModel is not null ? null :
+                    index.Root?.Reason ?? Localize("模型索引尚未完成。", "Model index is incomplete."));
+            }
             return (null, Localize("未找到模型元数据；请导出模型并配置 modelFiles。", "Model metadata not found. Export the model and configure modelFiles."));
         }
         if (ambiguous.Contains(name))

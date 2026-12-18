@@ -1,5 +1,19 @@
 # Sunfleck Fleck
 
+## 1.0.4 模型导航
+
+已有编译数据库且配置了可用 LLVM 时，启动索引会并行查询编辑器和 Clang。ElementName 可跳到同一模板中的 Id，RelativeSource 支持 Self 和按类型查找祖先。
+
+按 F12 或 Ctrl+单击后，如果查找超过 800 毫秒，VS Code 会显示可取消的进度通知。取消只结束本次跳转，后台模型索引仍会继续。
+
+在受信任的工作区中打开 Fleck 页面，在 Window 的 Model 或 Binding 路径的任意一段按 F12。命令面板中的“Sunfleck: 查看语言服务和符号索引状态”显示扩展和服务版本、实际 DLL、模型、后端、索引代次与不完整原因。
+
+- C++ 优先使用 VS Code 的公开符号服务。建议启用 Microsoft C/C++。全局类使用 Model="Desktop"。命名空间内的类可以写成 `<Window xmlns="urn:sunfleck:v1" Model="vm:Desktop" xmlns:vm="cpp-namespace:One::Models">`。C# 对应写法是 `xmlns:vm="clr-namespace:One.Models"`。声明可以放在 Model 前后。
+- C# 使用 Roslyn 分析公开实例属性。加载工程需要受信任的工作区和适用的 .NET SDK。工程加载失败时仍提供有限的源文件分析。
+- 可选 LLVM 在独立进程运行。可设置用户级 sunfleck.libclangPath，或使用 LIBCLANG_PATH、LLVM_HOME、PATH、标准安装目录。Windows 默认查找 C:\Program Files\LLVM\bin\libclang.dll。扩展不下载或打包 LLVM。
+- 在项目根目录的 fleck.project.json 中，可配置 `{"language":"cpp","compileCommands":"out/debug/compile_commands.json"}` 或 `{"language":"csharp","project":"App.csproj"}`。原有 sdk 字段仍可保留。C 使用 language 为 c，静态识别范围限于同一函数内的明确注册和 load_页面名_with_model 调用。
+- 当前文件的运行时模型、sunfleck/setModels 和静态模型依次优先于源码。源码可导航不保证运行时已导出。动态注册、继承关系不完整或数据上下文未知时，按状态提示核对绑定。嵌套命令仅供导航，C++ 生成器仍只支持直接成员。
+
 Fleck 文件默认启用保存格式化。可在用户或项目 settings.json 中覆盖：
 
 ```json

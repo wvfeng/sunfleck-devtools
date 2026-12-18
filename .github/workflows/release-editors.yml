@@ -61,7 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SUNFLECK_CORE_READ_TOKEN || github.token }}
           CORE_REPOSITORY: ${{ vars.SUNFLECK_CORE_REPOSITORY || 'wvfeng/sunfleck-core' }}
-          SDK_TAG: ${{ vars.SUNFLECK_SDK_TAG || 'v1.0.0' }}
+          SDK_TAG: ${{ vars.SUNFLECK_SDK_TAG || 'v1.0.4' }}
           SDK_PLATFORM: ${{ matrix.sdk }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -74,6 +74,7 @@ jobs:
           } else {
               tar -xzf "out/$asset" -C $sdk
           }
+          node tests/development/model-namespaces.js "$sdk/bin/fleckc"
           dotnet build tools/development/Sunfleck.Development.csproj -c Release "-p:SunfleckSdkRoot=$($sdk.FullName)" -o out/server
       - uses: ./.github/actions/package-vscode
         if: env.EDITOR != 'visualstudio'
@@ -122,7 +123,7 @@ jobs:
         run: |
           assets=()
           if [[ "$EDITOR" != visualstudio ]]; then
-            assets+=(out/Sunfleck-VSCode-{win32-x64,linux-x64,darwin-arm64}.vsix)
+            assets+=(out/Sunfleck-VSCode-{win-x64,linux-x64,darwin-arm64}.vsix)
           fi
           if [[ "$EDITOR" != vscode ]]; then
             assets+=(out/Sunfleck-Visual-Studio-win-x64.vsix)

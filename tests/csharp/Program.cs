@@ -283,6 +283,14 @@ internal static class Program
             {
                 VerifyWindow(args[1], args[2], waitForAsyncClick: args[2].Contains("Fleck", StringComparison.Ordinal));
             }
+            else if (args.Length == 2 && args[0] == "--model-identity")
+            {
+                Identity.Models.ModelIdentityTests.VerifyVectors(args[1]);
+            }
+            else if (args.Length == 1 && args[0] == "--model-identity")
+            {
+                Identity.Models.ModelIdentityTests.Run();
+            }
             else if (args.Length == 1 && args[0] == "--editor")
             {
                 VerifyEditor();
@@ -483,6 +491,7 @@ internal static class Program
                 DocumentTests.Run();
                 VerifyLifetime();
                 VerifyBindings();
+                Identity.Models.ModelIdentityTests.Run();
                 DevelopmentTests.Run();
                 FleckFileTests.Run();
                 MultiWindowTests.Run();

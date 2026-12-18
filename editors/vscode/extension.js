@@ -3,6 +3,8 @@ const vscode = require('vscode');
 const path = require('node:path');
 const fs = require('node:fs');
 const { LanguageClient, TransportKind, ErrorAction, CloseAction } = require('vscode-languageclient/node');
+const { createBridge, capabilities } = require('./symbol-bridge');
+const { definitionProgress } = require('./definition-progress');
 const { registerInspector } = require('./inspector');
 const { configuredDebugPipe } = require('./configuration');
 const { english, tr } = require('./language');
@@ -38,7 +40,10 @@ async function modelFiles() {
             const matches = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.fleckmodel.json'), '**/{.git,node_modules,obj}/**', 128);
             matches.forEach(file => scoped.add(file.fsPath));
         }
-        modelScopes.push({ uri: folder.uri.toString(), modelFiles: [...scoped] });
+        const database = vscode.workspace.getConfiguration('C_Cpp', folder.uri).get('default.compileCommands');
+        const configuredDb = Array.isArray(database) ? (database.length === 1 ? database[0] : undefined) : database;
+        modelScopes.push({ uri: folder.uri.toString(), modelFiles: [...scoped],
+            compileCommands: configuredDb ? resolveFile(configuredDb, folder.uri.fsPath) : undefined });
     }
     return { modelFiles: [...files], modelScopes };
 }
@@ -104,6 +109,7 @@ async function start(context) {
     }
     const files = await modelFiles();
     let recovery;
+    const navigation = definitionProgress(vscode, tr, createBridge());
     const next = new LanguageClient('sunfleck', 'Sunfleck Fleck', {
         command: config.get('dotnetPath', 'dotnet'),
         args: [server, 'lsp'],
@@ -112,6 +118,7 @@ async function start(context) {
     }, {
         documentSelector: [{ scheme: 'file', language: 'fleck' }],
         middleware: {
+            provideDefinition: navigation.provideDefinition,
             async provideOnTypeFormattingEdits(document, position, ch, options, token, next) {
                 const version = document.version;
                 const edits = await next(document, position, ch, options, token);
@@ -134,7 +141,9 @@ async function start(context) {
                 return edits;
             }
         },
-        initializationOptions: { ...files, language: english() ? 'en' : 'zh-CN' },
+        initializationOptions: { ...files, symbolBridge: { version: 1, capabilities }, trusted: vscode.workspace.isTrusted,
+            libclangPath: config.inspect('libclangPath')?.globalValue,
+            extensionVersion: context.extension.packageJSON.version, language: english() ? 'en' : 'zh-CN' },
         errorHandler: {
             error: async (...args) => {
                 const response = await recovery.error(...args);
@@ -160,6 +169,7 @@ async function start(context) {
         }
     });
     recovery = next.createDefaultErrorHandler();
+    next.onRequest('sunfleck/querySymbols', navigation.querySymbols);
     client = next;
     try {
         await next.start();
@@ -245,17 +255,29 @@ async function activate(context) {
     context.subscriptions.push(vscode.commands.registerCommand('sunfleck.restartLanguageServer', () => restart(context)));
     const watcher = vscode.workspace.createFileSystemWatcher('**/*.fleckmodel.json');
     context.subscriptions.push(watcher, watcher.onDidCreate(updateModels), watcher.onDidChange(updateModels), watcher.onDidDelete(updateModels));
-    const typeWatcher = vscode.workspace.createFileSystemWatcher('**/*.{cs,csproj,fleck,fleckcomponents.json}');
+    const typeWatcher = vscode.workspace.createFileSystemWatcher('**/*.{c,cc,cpp,cxx,h,hh,hpp,hxx,inl,ixx,cs,csproj,props,targets,fleck,fleckcomponents.json,project.json}');
     const typesChanged = uri => {
         if (client?.isRunning() && !stopping) {
             void client.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri.toString(), type: 2 }] });
         }
     };
+    const databases = vscode.workspace.createFileSystemWatcher('**/compile_commands.json');
+    context.subscriptions.push(databases, databases.onDidCreate(typesChanged), databases.onDidChange(typesChanged), databases.onDidDelete(typesChanged));
+    context.subscriptions.push(vscode.commands.registerCommand('sunfleck.symbolStatus', async (raw = false) => {
+        await ensureStarted(context);
+        const status = await client?.sendRequest('sunfleck/status', {});
+        if (!raw && status) {
+            await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({
+                language: 'json', content: JSON.stringify(status, null, 2)
+            }));
+        }
+        return status;
+    }));
     context.subscriptions.push(typeWatcher, typeWatcher.onDidCreate(typesChanged), typeWatcher.onDidChange(typesChanged), typeWatcher.onDidDelete(typesChanged));
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
-        if (event.affectsConfiguration('sunfleck.serverPath') || event.affectsConfiguration('sunfleck.dotnetPath')) {
+        if (event.affectsConfiguration('sunfleck.serverPath') || event.affectsConfiguration('sunfleck.dotnetPath') || event.affectsConfiguration('sunfleck.libclangPath')) {
             void restart(context);
-        } else if (event.affectsConfiguration('sunfleck.modelFiles')) {
+        } else if (event.affectsConfiguration('sunfleck.modelFiles') || event.affectsConfiguration('C_Cpp.default.compileCommands')) {
             void updateModels();
         }
     }));

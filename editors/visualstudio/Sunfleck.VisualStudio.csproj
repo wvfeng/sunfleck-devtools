@@ -2,7 +2,7 @@
   <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
-    <Version>1.0.2</Version>
+    <Version>1.0.4</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
@@ -18,6 +18,7 @@
   <ItemGroup>
     <Compile Include="../../tools/development/FleckDocument.cs" Link="FleckDocument.cs" />
     <Compile Include="../../tools/development/FleckFormatter.cs" Link="FleckFormatter.cs" />
+    <Reference Include="Microsoft.CSharp" />
     <Reference Include="System.Xml.Linq" />
     <Reference Include="System.Net.Http" />
     <PackageReference Include="Microsoft.VisualStudio.LanguageServer.Client" Version="17.14.60" />
@@ -42,6 +43,21 @@
     </Content>
     <Content Include="$(SunfleckServerDirectory)\*" Exclude="$(SunfleckServerDirectory)\*.pdb">
       <Link>server\%(Filename)%(Extension)</Link>
+      <IncludeInVSIX>true</IncludeInVSIX>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="$(SunfleckServerDirectory)\BuildHost-netcore\**\*">
+      <Link>server\BuildHost-netcore\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <IncludeInVSIX>true</IncludeInVSIX>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="$(SunfleckServerDirectory)\BuildHost-net472\**\*">
+      <Link>server\BuildHost-net472\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <IncludeInVSIX>true</IncludeInVSIX>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="$(SunfleckServerDirectory)\runtimes\**\*">
+      <Link>server\runtimes\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <IncludeInVSIX>true</IncludeInVSIX>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

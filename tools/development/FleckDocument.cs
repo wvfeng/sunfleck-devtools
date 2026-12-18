@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Sunfleck.Development;
 
@@ -31,7 +32,53 @@ internal sealed class FleckDocument(string text)
     internal string Text { get; } = text;
     internal List<Tag> Tags { get; } = Scan(text);
     private readonly int[] lineStarts = IndexLines(text);
-    internal string? Model => Tags.FirstOrDefault(tag => tag.Name == "Window" && !tag.Closing)?.Find("Model")?.Value;
+    internal Tag? Window => Tags.FirstOrDefault(tag => tag.Name == "Window" && !tag.Closing);
+    // Only numeric references can encode legal Model characters. Keep lexer offsets raw.
+    private static string DecodeName(string value) => Regex.Replace(value,
+        @"&#(x[0-9a-fA-F]{1,10}|[0-9]{1,11});", match =>
+        {
+            var digits = match.Groups[1].Value;
+            bool hex = digits[0] == 'x';
+            return uint.TryParse(hex ? digits.Substring(1) : digits,
+                hex ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out uint code) && code < 128
+                ? ((char)code).ToString() : match.Value;
+        });
+
+    private static string? ValidModel(string name, string separator) =>
+        name.Length is > 0 and <= 512 && name.Split(new[] { separator }, StringSplitOptions.None)
+            .All(part => Regex.IsMatch(part, @"\A[A-Za-z_][A-Za-z_0-9]*\z")) ? name : null;
+
+    internal string? Model
+    {
+        get
+        {
+            if (Window is not { } window || window.Find("Model") is not { Closed: true } model ||
+                window.Attributes.Count(a => a.Name == "Model") != 1)
+            {
+                return null;
+            }
+            var raw = DecodeName(model.Value);
+            if (!raw.Contains(':'))
+            {
+                return ValidModel(raw, ".");
+            }
+            var parts = raw.Split(':');
+            if (parts.Length != 2 || !Regex.IsMatch(parts[0], @"\A[A-Za-z_][A-Za-z_0-9-]{0,63}\z") || parts[1].Contains('.'))
+            {
+                return null;
+            }
+            var declarations = window.Attributes.Where(a => a.Name == "xmlns:" + parts[0]).ToArray();
+            if (declarations.Length != 1 || !declarations[0].Closed)
+            {
+                return null;
+            }
+            var ns = DecodeName(declarations[0].Value);
+            string? delimiter = ns.StartsWith("cpp-namespace:", StringComparison.Ordinal) ? "::" :
+                ns.StartsWith("clr-namespace:", StringComparison.Ordinal) ? "." : null;
+            return delimiter is null ? null : ValidModel(ns.Substring(14) + delimiter + parts[1], delimiter);
+        }
+    }
     internal bool Theme => Tags.FirstOrDefault(tag => !tag.Closing)?.Name == "Theme";
 
     private static bool NameChar(char c) =>

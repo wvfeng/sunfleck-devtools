@@ -49,7 +49,7 @@ internal sealed class DebugInspector
         var timeoutMilliseconds = method == "snapshot" ? 4000 : 750;
         using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMilliseconds));
         using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
-        await client.ConnectAsync(timeout.Token);
+        await client.ConnectAsync(timeout.Token).ConfigureAwait(false);
         using var reader = new StreamReader(client, Encoding.UTF8, false, 4096, leaveOpen: true);
         using var writer = new StreamWriter(client, new UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true };
         var request = new JsonObject { ["method"] = method };
@@ -58,8 +58,8 @@ internal sealed class DebugInspector
             request["request"] = parameters["method"]?.GetValue<string>() ?? throw new ArgumentException("Debug request method is required.");
             if (parameters["object"] is { } objectId) { request["object"] = objectId.DeepClone(); }
         }
-        await writer.WriteLineAsync(request.ToJsonString().AsMemory(), timeout.Token);
-        var line = await reader.ReadLineAsync(timeout.Token) ?? throw new IOException("The debug service closed the connection.");
+        await writer.WriteLineAsync(request.ToJsonString().AsMemory(), timeout.Token).ConfigureAwait(false);
+        var line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false) ?? throw new IOException("The debug service closed the connection.");
         var response = JsonNode.Parse(line)?.AsObject() ?? throw new InvalidDataException("Invalid debug service response.");
         if (response["error"] is { } error)
         {

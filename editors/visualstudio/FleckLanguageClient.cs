@@ -37,7 +37,7 @@ public sealed class FleckLanguageClient : ILanguageClient, ILanguageClientCustom
     private int updatingModels;
     private string? modelSignature;
     public object? MiddleLayer => null;
-    public object? CustomMessageTarget => null;
+    public object CustomMessageTarget { get; } = new FleckSymbolBridge();
     public Task AttachForCustomMessageAsync(JsonRpc connection)
     {
         rpc = connection;
@@ -54,9 +54,15 @@ public sealed class FleckLanguageClient : ILanguageClient, ILanguageClientCustom
     public object InitializationOptions => new
     {
         modelFiles = (Environment.GetEnvironmentVariable("SUNFLECK_MODEL_FILES") ?? "").Split(new[] { Path.PathSeparator }, StringSplitOptions.RemoveEmptyEntries),
-        language = SnapshotMargin.Language
+        language = SnapshotMargin.Language,
+        extensionVersion = typeof(FleckLanguageClient).Assembly.GetName().Version.ToString(3),
+        // Only explicit per-user roots. Solution and project settings cannot grant trust.
+        trustedProjects = (Environment.GetEnvironmentVariable("SUNFLECK_TRUSTED_PROJECTS", EnvironmentVariableTarget.User) ?? "")
+            .Split(new[] { Path.PathSeparator }, StringSplitOptions.RemoveEmptyEntries),
+        symbolBridge = new { version = 1, capabilities = new[] { "type", "members", "definition", "hover", "typeDefinition" } }
     };
-    public IEnumerable<string> FilesToWatch => new[] { "**/*.fleckmodel.json", "**/*.fleckcomponents.json", "**/*.fleck", "**/*.cs", "**/*.csproj" };
+    public IEnumerable<string> FilesToWatch => new[] { "**/*.fleckmodel.json", "**/*.fleckcomponents.json", "**/*.fleck", "**/*.cs", "**/*.csproj", "**/*.props", "**/*.targets",
+        "**/fleck.project.json", "**/compile_commands.json", "**/*.c", "**/*.h", "**/*.cpp", "**/*.hpp", "**/*.cc", "**/*.cxx", "**/*.hxx", "**/*.hh" };
     public bool ShowNotificationOnInitializeFailed => true;
     public event AsyncEventHandler<EventArgs>? StartAsync;
 #pragma warning disable CS0067 // Required host contract; the client does not request a server stop.

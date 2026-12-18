@@ -15,6 +15,10 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 6 && args[0] == "clang-worker")
+            {
+                return ClangWorker.Run(args);
+            }
             if (args.Length >= 1 && args[0] == "lsp" && args.Skip(1).All(argument =>
                 argument == "--stdio" || argument.StartsWith("--clientProcessId=", StringComparison.Ordinal) &&
                 int.TryParse(argument[18..], out int processId) && processId > 0))
@@ -102,34 +106,40 @@ internal static class Program
         try
         {
             using (var binary = File.OpenRead(modulePath))
-            using (var pe = new PEReader(binary))
-            using (var pdb = File.OpenRead(pdbPath))
-            using (var provider = MetadataReaderProvider.FromPortablePdbStream(pdb))
             {
-                var reader = provider.GetMetadataReader();
-                var id = new BlobContentId(reader.DebugMetadataHeader!.Id);
-                if (!pe.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.CodeView && pe.ReadCodeViewDebugDirectoryData(entry).Guid == id.Guid))
+                using (var pe = new PEReader(binary))
                 {
-                    return null;
-                }
-                var handle = MetadataTokens.MethodDebugInformationHandle(getter.MetadataToken & 0x00ffffff);
-                var method = reader.GetMethodDebugInformation(handle);
-                foreach (var point in method.GetSequencePoints())
-                {
-                    if (point.IsHidden)
+                    using (var pdb = File.OpenRead(pdbPath))
                     {
-                        continue;
-                    }
-                    var document = point.Document.IsNil ? method.Document : point.Document;
-                    if (!document.IsNil)
-                    {
-                        string path = reader.GetString(reader.GetDocument(document).Name);
-                        return new JsonObject
+                        using (var provider = MetadataReaderProvider.FromPortablePdbStream(pdb))
                         {
-                            ["uri"] = Path.IsPathFullyQualified(path) ? new Uri(path).AbsoluteUri : path,
-                            ["line"] = point.StartLine,
-                            ["column"] = point.StartColumn
-                        };
+                            var reader = provider.GetMetadataReader();
+                            var id = new BlobContentId(reader.DebugMetadataHeader!.Id);
+                            if (!pe.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.CodeView && pe.ReadCodeViewDebugDirectoryData(entry).Guid == id.Guid))
+                            {
+                                return null;
+                            }
+                            var handle = MetadataTokens.MethodDebugInformationHandle(getter.MetadataToken & 0x00ffffff);
+                            var method = reader.GetMethodDebugInformation(handle);
+                            foreach (var point in method.GetSequencePoints())
+                            {
+                                if (point.IsHidden)
+                                {
+                                    continue;
+                                }
+                                var document = point.Document.IsNil ? method.Document : point.Document;
+                                if (!document.IsNil)
+                                {
+                                    string path = reader.GetString(reader.GetDocument(document).Name);
+                                    return new JsonObject
+                                    {
+                                        ["uri"] = Path.IsPathFullyQualified(path) ? new Uri(path).AbsoluteUri : path,
+                                        ["line"] = point.StartLine,
+                                        ["column"] = point.StartColumn
+                                    };
+                                }
+                            }
+                        }
                     }
                 }
             }

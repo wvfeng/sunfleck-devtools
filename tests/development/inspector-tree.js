@@ -89,8 +89,8 @@ async function run() {
     assert.equal(registrations.size, 0);
     assert.equal(propertyView.webview.html, '');
     const manifest = require('../../editors/vscode/package.json');
-    assert.ok(manifest.contributes.views['sunfleck.inspector'].some(v => v.id === 'sunfleck.properties'));
-    assert.ok(manifest.contributes.viewsContainers.panel.some(v => v.id === 'sunfleck.inspector'));
+    assert.ok(manifest.contributes.views['sunfleck-inspector'].some(v => v.id === 'sunfleck.properties'));
+    assert.ok(manifest.contributes.viewsContainers.panel.some(v => v.id === 'sunfleck-inspector'));
     const count = hovers.length;
     await receive({ type: 'hover', id: 'node:1' });
     assert.equal(hovers.length, count);

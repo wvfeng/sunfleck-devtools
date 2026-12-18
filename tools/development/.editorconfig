@@ -1,0 +1,3 @@
+[{ClangApi,ClangWorker,DebugInspector,ComponentCatalog,FleckDocument,LanguageCatalog,LanguageFeatures,LspServer,ModelDefinitions,NativeSymbols,Program,RoslynSymbols,SymbolBridge}.cs]
+csharp_prefer_braces = true:error
+dotnet_diagnostic.IDE0011.severity = error

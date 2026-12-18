@@ -134,12 +134,12 @@ async function run() {
         await assert.rejects(request('sunfleck/debugDisconnect', { path: source }), /pipe/i);
         const uri = Uri.file(source).toString();
         const otherUri = Uri.file(path.join(directory, 'other-project', 'source.fleck')).toString();
-        const text = "<Window xmlns='urn:sunfleck:v1' Model='Live'><TextBlock Text='{Binding Name}'/></Window>";
+        const text = "<Window xmlns='urn:sunfleck:v1' xmlns:vm='clr-namespace:Identity.Models' Model='vm:Live'><TextBlock Text='{Binding Name}'/></Window>";
         fs.writeFileSync(source, text);
-        const location = { uri, model: 'Live', modelId: '7', range: { line: 2, column: 3, endLine: 2, endColumn: 15, length: 12 } };
+        const location = { uri, model: 'Identity.Models.Live', modelId: '7', range: { line: 2, column: 3, endLine: 2, endColumn: 15, length: 12 } };
         const metadata = path.join(directory, 'models.json');
         fs.writeFileSync(metadata, JSON.stringify({ version: 1, models: [
-            { name: 'Live', properties: [{ path: 'Static', type: 'string', writable: true }] }
+            { name: 'Identity.Models.Live', properties: [{ path: 'Static', type: 'string', writable: true }] }
         ] }));
         await request('initialize', { initializationOptions: { language: 'en', modelFiles: [metadata] } });
         for (const documentUri of [uri, otherUri]) {
@@ -224,7 +224,7 @@ async function run() {
         frame = snapshot; available = true;
         await until(labels, items => items.includes('Changed') && !items.includes('Name'));
         assert.ok(diagnostics.get(uri).some(item => item.code === 'path_missing'));
-        await request('sunfleck/setModels', { models: [{ name: 'Live', properties: [{ path: 'Manual', type: 'string', writable: false }] }] });
+        await request('sunfleck/setModels', { models: [{ name: 'Identity.Models.Live', properties: [{ path: 'Manual', type: 'string', writable: false }] }] });
         assert.ok((await labels()).includes('Changed'), 'setModels erased the runtime overlay');
         for (const subscription of context.subscriptions.reverse()) { subscription.dispose(); }
         context.subscriptions.length = 0;
@@ -286,7 +286,7 @@ async function run() {
         assert.ok((await labels()).includes('Static'), 'Legacy snapshot invented model associations');
 
         // Dispose while an RPC has reached the server but has not returned to the adapter.
-        location.model = 'Live';
+        location.model = 'Identity.Models.Live';
         location.modelId = '7';
         frame = snapshot; available = true;
         let releaseRead;

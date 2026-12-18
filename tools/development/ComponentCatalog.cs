@@ -13,11 +13,17 @@ internal sealed partial class LanguageCatalog
     {
         if (!Uri.TryCreate(owner,UriKind.Absolute,out var parent) || !Uri.TryCreate(parent,source,out var child) ||
             !child.IsFile || RuntimeModels.SourcePath(child.AbsoluteUri) is not { } path ||
-            !componentSources.TryGetValue(path.Replace('\\','/'),out var text)) return null;
+            !componentSources.TryGetValue(path.Replace('\\','/'),out var text))
+        {
+            return null;
+        }
+
         return (child.AbsoluteUri,new FleckDocument(text));
     }
     internal void LoadComponents(string uri)
     {
+        ProjectDirectory = null;
+        projectFiles = [];
         // VS Code sends file:///c%3A/... on Windows. Uri.LocalPath alone
         // leaves a leading slash before the decoded drive and cannot be used
         // as a filesystem path. Share the single-decode path normalization
@@ -36,6 +42,7 @@ internal sealed partial class LanguageCatalog
                 break;
             }
         }
+        ProjectDirectory = directory;
         SelectBuiltInTypes(directory);
         componentSources.Clear(); componentTypes.Clear(); componentManifests.Clear();
         IEnumerable<string> Files(string folder) {
@@ -102,6 +109,7 @@ internal sealed partial class LanguageCatalog
                 if (File.Exists(Path.Combine(ancestor.FullName, ".git")) || Directory.Exists(Path.Combine(ancestor.FullName, ".git"))) { break; }
             }
             var files = discovered.ToArray();
+            projectFiles = files;
             foreach (var file in files.Where(file => file.EndsWith(".fleck", StringComparison.OrdinalIgnoreCase))) {
                 if (new FileInfo(file).Length > 1024 * 1024) { continue; }
                 try {
@@ -211,14 +219,22 @@ internal sealed partial class LanguageCatalog
         }
     }
     internal IEnumerable<string> TemplateNames(FleckDocument.Tag? tag) {
-        if (tag is null) yield break;
+        if (tag is null)
+        {
+            yield break;
+        }
+
         var namespaces = Namespaces(tag);
         int colon = tag.Name.IndexOf(':');
         namespaces.TryGetValue(colon < 0 ? "" : tag.Name[..colon], out var hostNamespace);
         foreach (var prefix in namespaces) {
             foreach (var entry in componentTypes.Where(entry => entry.Key.Namespace == prefix.Value && entry.Value["template"]?.GetValue<bool>() == true)) {
                 if (entry.Value["targetName"]?.GetValue<string>() is { } target &&
-                    (target != tag.Name[(colon + 1)..] || entry.Value["targetNamespace"]?.GetValue<string>() != hostNamespace)) continue;
+                    (target != tag.Name[(colon + 1)..] || entry.Value["targetNamespace"]?.GetValue<string>() != hostNamespace))
+                {
+                    continue;
+                }
+
                 yield return (prefix.Key.Length == 0 ? "" : prefix.Key + ":") + entry.Key.Name;
             }
         }
@@ -229,23 +245,44 @@ internal sealed partial class LanguageCatalog
         return Namespaces(tag).TryGetValue(colon < 0 ? "" : name[..colon], out var ns) ? componentTypes.GetValueOrDefault((ns, name[(colon + 1)..])) : null;
     }
     internal JsonObject? BindingOwner(FleckDocument document, FleckDocument.Tag tag, string relativeSource) {
-        if (relativeSource == "Self" && ComponentElement(tag) is { } component) { return component; }
+        if (relativeSource == "Self")
+        {
+            return ComponentElement(tag) ?? Element(document, tag);
+        }
+        if (relativeSource != "TemplatedParent")
+        {
+            return null;
+        }
         for (var root = tag; root is not null; root = root.Parent) {
             if (root.Name == "ControlTemplate" && root.Find("TargetType") is { } target) {
-                if (ComponentElement(root, target.Value) is { } declared) return declared;
+                if (ComponentElement(root, target.Value) is { } declared)
+                {
+                    return declared;
+                }
+
                 int colon = target.Value.IndexOf(':');
                 var prefix = colon < 0 ? "" : target.Value[..colon];
                 var name = target.Value[(colon+1)..];
                 if (!Namespaces(root).TryGetValue(prefix, out var ns) || ns != "urn:sunfleck:v1" ||
-                    !elements.TryGetValue(name, out var builtin)) return null;
+                    !elements.TryGetValue(name, out var builtin))
+                {
+                    return null;
+                }
+
                 var sources = new JsonArray();
                 foreach (var property in builtin["attributes"]!.AsArray())
-                    if (property?["templateBindingSource"]?.GetValue<bool>() == true) sources.Add(property.DeepClone());
+                {
+                    if (property?["templateBindingSource"]?.GetValue<bool>() == true)
+                    {
+                        sources.Add(property.DeepClone());
+                    }
+                }
+
                 return new JsonObject { ["attributes"] = sources };
             }
             if (root.Name == "UserControl" && root.Find("Class") is { } type) { return componentTypes.Values.FirstOrDefault(t => t["className"]?.GetValue<string>() == type.Value); }
         }
-        return relativeSource == "Self" ? Element(document, tag) : null;
+        return null;
     }
     internal FleckValidation? ValidateComponents(FleckDocument document) {
         if (document.Theme || !document.Tags.Any(tag => tag.Name.Contains(':') || tag.Name is "UserControl" or "ControlTemplate" or "ResourceDictionary" || tag.Find("Template") is not null || ComponentElement(tag) is not null)) { return App.ValidateFleck(document.Text); }

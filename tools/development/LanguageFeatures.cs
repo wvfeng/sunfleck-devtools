@@ -16,8 +16,8 @@ internal static class LanguageFeatures
         return edits;
     }
 
-    private sealed record Part(string Name, string Value, int Start);
-    private static List<Part>? Binding(FleckDocument.Attribute attribute)
+    internal sealed record Part(string Name, string Value, int Start);
+    internal static List<Part>? Binding(FleckDocument.Attribute attribute)
     {
         string value = attribute.Value;
         if (!value.StartsWith("{Binding", StringComparison.Ordinal) || value.Length > 8 && !char.IsWhiteSpace(value[8]) && value[8] != '}')
@@ -65,12 +65,78 @@ internal static class LanguageFeatures
         return result;
     }
     private static string Option(List<Part> parts, string name, string fallback = "") => parts.FirstOrDefault(part => part.Name == name)?.Value ?? fallback;
+    // Names declared by a template are local to that template.
+    private static FleckDocument.Tag? NamedElement(FleckDocument document, FleckDocument.Tag tag, string name)
+    {
+        static FleckDocument.Tag? Scope(FleckDocument.Tag? node)
+        {
+            while (node is not null && node.Name is not ("DataTemplate" or "HierarchicalDataTemplate" or "ControlTemplate"))
+            {
+                node = node.Parent;
+            }
+            return node;
+        }
+        var scope = Scope(tag);
+        var matches = document.Tags.Where(t => !t.Closing && t.Find("Id")?.Value == name && Scope(t) == scope).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
+
+    private static JsonObject? ElementSource(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag tag, List<Part> parts)
+    {
+        string relative = Option(parts, "RelativeSource");
+        string id = Option(parts, "ElementName");
+        FleckDocument.Tag? owner;
+        if (id.Length > 0)
+        {
+            owner = NamedElement(document, tag, id);
+        }
+        else if (relative == "FindAncestor")
+        {
+            string target = Option(parts, "AncestorType");
+            owner = tag.Parent;
+            while (owner is not null && owner.Name != target)
+            {
+                owner = owner.Parent;
+            }
+        }
+        else
+        {
+            return catalog.BindingOwner(document, tag, relative);
+        }
+        return owner is null ? null : catalog.ComponentElement(owner) ?? catalog.Element(document, owner);
+    }
+
     private static JsonObject Item(FleckDocument document, string label, int start, int end, string? insert = null, string? detail = null, int kind = 10)
         => new()
         {
             ["label"] = label, ["kind"] = kind, ["detail"] = detail,
             ["textEdit"] = new JsonObject { ["range"] = document.Range(start, end), ["newText"] = insert ?? label }
         };
+
+    internal static JsonArray NestedItems(LanguageCatalog catalog, FleckDocument document, int offset, IEnumerable<LanguageSymbol> members)
+    {
+        var items = new JsonArray();
+        if (BoundProperty(catalog, document, offset) is not { } binding || binding.Attribute.Name == "Command")
+        {
+            return items;
+        }
+        int index = offset - binding.Path.Start;
+        string prefix = binding.Path.Value[..index];
+        int start = prefix.LastIndexOf('.') + 1;
+        int end = binding.Path.Value.IndexOf('.', index);
+        bool twoWay = Option(Binding(binding.Attribute)!, "Mode") == "TwoWay";
+        foreach (var property in BindingResolver.ProjectModel("", members)["properties"]!.AsArray().OfType<JsonObject>())
+        {
+            string name = property["path"]!.ToString();
+            if (name.StartsWith(prefix[start..], StringComparison.OrdinalIgnoreCase) &&
+                Compatible(catalog, document, binding.Tag, binding.Attribute, property, twoWay))
+            {
+                items.Add(Item(document, name, binding.Path.Start + start, binding.Path.Start + (end < 0 ? binding.Path.Value.Length : end),
+                    detail: property["signature"]?.ToString()));
+            }
+        }
+        return items;
+    }
 
     internal static JsonArray Complete(LanguageCatalog catalog, FleckDocument document, int offset, bool snippets = true, string? documentUri = null)
     {
@@ -101,14 +167,19 @@ internal static class LanguageFeatures
                     tag.Parent?.Find("Name") is { } group && groups[group.Value] is JsonArray states ?
                     states.Select(state => state!.GetValue<string>()) : [];
                 foreach (var name in names.Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+                {
                     items.Add(Item(document, name, attribute.ValueStart, attribute.ValueStart + attribute.Value.Length));
+                }
+
                 return items;
             }
             if (tag.Name is "Trigger" or "Condition" && attribute.Name == "Property") {
                 foreach (var property in catalog.TriggerSources(tag)) {
                     var name = property["name"]!.GetValue<string>();
                     if (name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))
+                    {
                         items.Add(Item(document,name,attribute.ValueStart,attribute.ValueStart + attribute.Value.Length));
+                    }
                 }
                 return items;
             }
@@ -117,7 +188,9 @@ internal static class LanguageFeatures
                 for (int n = 1; n <= 24; ++n) {
                     var key = $"F{n}";
                     if (key.StartsWith(prefix[start..], StringComparison.OrdinalIgnoreCase))
+                    {
                         items.Add(Item(document,key,attribute.ValueStart + start,attribute.ValueStart + attribute.Value.Length));
+                    }
                 }
                 return items;
             }
@@ -125,7 +198,10 @@ internal static class LanguageFeatures
                 int keyStart = prefix.IndexOf(' ') + 1;
                 string keyPrefix = prefix[keyStart..];
                 foreach (var key in ResourceKeys(catalog, document, tag, attribute.Name, documentUri).Select(entry => entry.Key).Where(k => k.Value.StartsWith(keyPrefix, StringComparison.Ordinal)))
+                {
                     items.Add(Item(document, key.Value, attribute.ValueStart + keyStart, attribute.ValueStart + attribute.Value.TrimEnd('}').Length));
+                }
+
                 return items;
             }
             if (prefix.StartsWith("{TemplateBinding ", StringComparison.Ordinal)) {
@@ -151,9 +227,10 @@ internal static class LanguageFeatures
                 }
                 if (part.Name == "Path")
                 {
-                    string relativeSource = Option(Binding(attribute) ?? parts, "RelativeSource");
-                    if (relativeSource.Length > 0) {
-                        foreach (var property in catalog.BindingOwner(document, tag, relativeSource)?["attributes"]?.AsArray() ?? []) {
+                    var full = Binding(attribute) ?? parts;
+                    if (full.Any(p => p.Name is "RelativeSource" or "ElementName"))
+                    {
+                        foreach (var property in ElementSource(catalog, document, tag, full)?["attributes"]?.AsArray() ?? []) {
                             string name = property!["name"]!.GetValue<string>();
                             if (name.StartsWith(part.Value, StringComparison.OrdinalIgnoreCase)) { items.Add(Item(document, name, part.Start, offset, detail: property["type"]?.GetValue<string>())); }
                         }
@@ -169,7 +246,10 @@ internal static class LanguageFeatures
                         {
                             continue;
                         }
-                        items.Add(Item(document, name, part.Start, offset, detail: property["type"]!.GetValue<string>() + (uncertainty is null ? "" : " · " + uncertainty), kind: 10));
+                        var fullPath = Binding(attribute)?.FirstOrDefault(p => p.Name == "Path");
+                        items.Add(Item(document, name, part.Start, part.Start + (fullPath?.Value.Length ?? part.Value.Length),
+                            detail: (property["signature"]?.ToString() ?? property["type"]!.ToString()) +
+                                (uncertainty is null ? "" : " · " + uncertainty), kind: 10));
                     }
                     return items;
                 }
@@ -178,7 +258,7 @@ internal static class LanguageFeatures
                     "Mode" => ["Default", "OneWay", "OneTime", "TwoWay"],
                     "UpdateSourceTrigger" => ["PropertyChanged", "LostFocus"],
                     "RelativeSource" => ["Self", "TemplatedParent", "FindAncestor"],
-                    "ElementName" => document.Tags.Select(t => t.Find("Id")?.Value).OfType<string>().Distinct().ToArray(),
+                    "ElementName" => document.Tags.Select(t => t.Find("Id")?.Value).OfType<string>().Where(id => NamedElement(document, tag, id) is not null).ToArray(),
                     "" => ["Path=", "Mode=", "UpdateSourceTrigger=", "StringFormat=", "RelativeSource=", "AncestorType=", "ElementName=", "Converter="],
                     _ => null
                 };
@@ -266,6 +346,10 @@ internal static class LanguageFeatures
     private static bool Compatible(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag tag, FleckDocument.Attribute attribute, JsonObject property, bool twoWay)
     {
         string type = property["type"]!.GetValue<string>();
+        if (type == "unknown")
+        {
+            return attribute.Name != "Command" || property["kind"]?.ToString() == "method";
+        }
         if (twoWay && property["writable"]?.GetValue<bool>() != true)
         {
             return false;
@@ -324,6 +408,10 @@ internal static class LanguageFeatures
         {
             return null;
         }
+        if (parts!.Any(p => p.Name is "RelativeSource" or "ElementName"))
+        {
+            return null;
+        }
         var (model, _) = catalog.BindingModel(document, tag, attribute.Name);
         var property = model?["properties"]?.AsArray().FirstOrDefault(property => property!["path"]!.GetValue<string>() == path.Value)?.AsObject();
         return (tag, attribute, path, property);
@@ -331,6 +419,19 @@ internal static class LanguageFeatures
 
     internal static JsonNode? Hover(LanguageCatalog catalog, FleckDocument document, int offset)
     {
+        if (document.At(offset) is { } element &&
+            element.Attributes.FirstOrDefault(a => offset >= a.ValueStart && offset <= a.End) is { } bound &&
+            Binding(bound) is { } parts && parts.Any(p => p.Name is "RelativeSource" or "ElementName") &&
+            parts.FirstOrDefault(p => p.Name == "Path") is { } path && offset >= path.Start && offset <= path.Start + path.Value.Length)
+        {
+            var sourceElement = ElementSource(catalog, document, element, parts);
+            var property = sourceElement?["attributes"]?.AsArray().FirstOrDefault(p => p?["name"]?.ToString() == path.Value);
+            return property is null ? null : new JsonObject
+            {
+                ["contents"] = new JsonObject { ["kind"] = "plaintext", ["value"] = $"{sourceElement?["name"]}.{path.Value} · {property["type"]}" },
+                ["range"] = document.Range(path.Start, path.Start + path.Value.Length)
+            };
+        }
         if (BoundProperty(catalog, document, offset) is { } binding)
         {
             var (_, uncertainty) = catalog.BindingModel(document, binding.Tag, binding.Attribute.Name);
@@ -396,48 +497,97 @@ internal static class LanguageFeatures
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         IEnumerable<ResourceKey> Entries(FleckDocument file, FleckDocument.Tag container, string? uri, int depth) {
-            if (depth > 64) yield break;
+            if (depth > 64)
+            {
+                yield break;
+            }
+
             if (container.Name == "ResourceDictionary" && container.Find("Source") is { } source) {
                 if (catalog.DictionarySource(uri,source.Value) is { } external && visited.Add(external.Uri)) {
                     var root = external.Document.Tags.FirstOrDefault(tag => !tag.Closing);
                     if (root?.Name == "ResourceDictionary")
-                        foreach (var key in Entries(external.Document,root,external.Uri,depth+1)) yield return key;
+                    {
+                        foreach (var key in Entries(external.Document,root,external.Uri,depth+1))
+                        {
+                            yield return key;
+                        }
+                    }
                 }
                 yield break;
             }
             foreach (var entry in file.Tags.AsEnumerable().Reverse()) {
-                if (entry.Closing || entry.Parent != container) continue;
+                if (entry.Closing || entry.Parent != container)
+                {
+                    continue;
+                }
+
                 if (file == document && use.Start > container.Start && use.Start < container.Extent &&
-                    entry.Start >= use.Start && attribute != "BasedOn") continue;
+                    entry.Start >= use.Start && attribute != "BasedOn")
+                {
+                    continue;
+                }
+
                 if (entry.Name is "ResourceDictionary" or "ResourceDictionary.MergedDictionaries") {
-                    foreach (var key in Entries(file,entry,uri,depth+1)) yield return key;
+                    foreach (var key in Entries(file,entry,uri,depth+1))
+                    {
+                        yield return key;
+                    }
                 } else if (entry.Name is "Style" or "Resource") {
                     var key = entry.Find("Key") ?? entry.Find("x:Key");
-                    if (key is null || !seen.Add(key.Value) || entry == use || style != (entry.Name == "Style")) continue;
-                    if (!style || target == entry.Find("TargetType")?.Value) yield return new(file,key,uri);
+                    if (key is null || !seen.Add(key.Value) || entry == use || style != (entry.Name == "Style"))
+                    {
+                        continue;
+                    }
+
+                    if (!style || target == entry.Find("TargetType")?.Value)
+                    {
+                        yield return new(file,key,uri);
+                    }
                 }
             }
         }
         for (var scope = use; scope is not null; scope = scope.Parent) {
             var resources = document.Tags.FirstOrDefault(tag => !tag.Closing && tag.Parent == scope && tag.Name == scope.Name + ".Resources");
             if (resources is not null)
-                foreach (var key in Entries(document,resources,documentUri,0)) yield return key;
+            {
+                foreach (var key in Entries(document,resources,documentUri,0))
+                {
+                    yield return key;
+                }
+            }
+
             if (scope.Parent is null && scope.Name == "ResourceDictionary")
-                foreach (var key in Entries(document,scope,documentUri,0)) yield return key;
+            {
+                foreach (var key in Entries(document,scope,documentUri,0))
+                {
+                    yield return key;
+                }
+            }
         }
     }
 
+    internal static JsonNode? Locations(IEnumerable<JsonObject> sources)
+    {
+        var definitions = sources.Select(Location).ToArray();
+        return definitions.Length switch
+        {
+            0 => null,
+            1 => definitions[0],
+            _ => new JsonArray(definitions)
+        };
+    }
+
+    private static JsonObject Location(JsonObject source) {
+        string uri = source["uri"]!.GetValue<string>();
+        if (Path.IsPathFullyQualified(uri)) { uri = RuntimeModels.SourceUri(uri); }
+        int line = Math.Max(0, (source["line"]?.GetValue<int>() ?? 1) - 1);
+        int column = Math.Max(0, (source["column"]?.GetValue<int>() ?? 1) - 1);
+        return new JsonObject { ["uri"] = uri, ["range"] = new JsonObject {
+            ["start"] = new JsonObject { ["line"] = line, ["character"] = column },
+            ["end"] = new JsonObject { ["line"] = line, ["character"] = column } } };
+    }
     internal static JsonNode? Definition(LanguageCatalog catalog, FleckDocument document, int offset, string? documentUri = null)
     {
-        static JsonObject Location(JsonObject source) {
-            string uri = source["uri"]!.GetValue<string>();
-            if (Path.IsPathFullyQualified(uri)) { uri = RuntimeModels.SourceUri(uri); }
-            int line = Math.Max(0, (source["line"]?.GetValue<int>() ?? 1) - 1);
-            int column = Math.Max(0, (source["column"]?.GetValue<int>() ?? 1) - 1);
-            return new JsonObject { ["uri"] = uri, ["range"] = new JsonObject {
-                ["start"] = new JsonObject { ["line"] = line, ["character"] = column },
-                ["end"] = new JsonObject { ["line"] = line, ["character"] = column } } };
-        }
         var componentTag = document.Tags.FirstOrDefault(tag => offset >= tag.NameStart && offset <= tag.NameStart + tag.Name.Length);
         if (componentTag is not null && catalog.Element(document, componentTag)?["source"] is JsonObject componentSource) {
             return Location(componentSource);
@@ -447,51 +597,58 @@ internal static class LanguageFeatures
                 if (tag.Name is "Trigger" or "Condition" && attribute.Name == "Property" &&
                     offset >= attribute.ValueStart && offset <= attribute.End &&
                     catalog.TriggerSources(tag).FirstOrDefault(p => p["name"]?.GetValue<string>() == attribute.Value)?["source"] is JsonObject triggerSource)
+                {
                     return Location(triggerSource);
+                }
+
                 if (tag.Name == "ResourceDictionary" && attribute.Name == "Source" &&
                     offset >= attribute.ValueStart && offset <= attribute.End && documentUri is not null &&
                     Uri.TryCreate(documentUri,UriKind.Absolute,out var pageUri) && Uri.TryCreate(pageUri,attribute.Value,out var dictionaryUri) && dictionaryUri.IsFile &&
                     File.Exists(dictionaryUri.LocalPath))
+                {
                     return Location(new JsonObject { ["uri"] = dictionaryUri.AbsoluteUri, ["line"] = 1 });
+                }
+
                 if (documentUri is not null && offset >= attribute.ValueStart && offset <= attribute.End &&
                     (attribute.Value.StartsWith("{StaticResource ", StringComparison.Ordinal) ||
                      attribute.Value.StartsWith("{DynamicResource ", StringComparison.Ordinal)) && attribute.Value.EndsWith('}')) {
                     var key = ResourceKeys(catalog, document, tag, attribute.Name, documentUri).FirstOrDefault(k => k.Key.Value == attribute.Value[(attribute.Value.IndexOf(' ') + 1)..^1]);
-                    if (key is not null) return new JsonObject { ["uri"] = key.Uri, ["range"] = key.Document.Range(key.Key.ValueStart, key.Key.ValueStart + key.Key.Value.Length) };
+                    if (key is not null)
+                    {
+                        return new JsonObject { ["uri"] = key.Uri, ["range"] = key.Document.Range(key.Key.ValueStart, key.Key.ValueStart + key.Key.Value.Length) };
+                    }
                 }
                 if (attribute.Value.StartsWith("{TemplateBinding ", StringComparison.Ordinal) && offset >= attribute.ValueStart + 17 && offset <= attribute.End &&
                     catalog.BindingOwner(document, tag, "TemplatedParent")?["attributes"]?.AsArray().FirstOrDefault(p => p?["name"]?.GetValue<string>() == attribute.Value[17..].TrimEnd('}').Trim())?["source"] is JsonObject templateBindingSource) { return Location(templateBindingSource); }
+                if (documentUri is not null && offset >= attribute.ValueStart && offset <= attribute.End &&
+                    Binding(attribute)?.FirstOrDefault(p => p.Name == "ElementName") is { } named &&
+                    offset >= named.Start && offset <= named.Start + named.Value.Length &&
+                    NamedElement(document, tag, named.Value)?.Find("Id") is { } id)
+                {
+                    return new JsonObject { ["uri"] = documentUri, ["range"] = document.Range(id.ValueStart, id.ValueStart + id.Value.Length) };
+                }
                 if (offset >= attribute.ValueStart && offset <= attribute.End && Binding(attribute) is { } parts &&
                     parts.FirstOrDefault(p => p.Name == "Path") is { } path && offset >= path.Start && offset <= path.Start + path.Value.Length &&
-                    Option(parts, "RelativeSource") is { Length: > 0 } relative &&
-                    catalog.BindingOwner(document, tag, relative)?["attributes"]?.AsArray().FirstOrDefault(p => p?["name"]?.GetValue<string>() == path.Value)?["source"] is JsonObject bindingSource) { return Location(bindingSource); }
+                    parts.Any(p => p.Name is "RelativeSource" or "ElementName") &&
+                    ElementSource(catalog, document, tag, parts)?["attributes"]?.AsArray().FirstOrDefault(p => p?["name"]?.GetValue<string>() == path.Value)?["source"] is JsonObject bindingSource) { return Location(bindingSource); }
                 if (offset >= attribute.Start && offset <= attribute.Start + attribute.Name.Length &&
                     catalog.Attribute(document, tag, attribute.Name)?["source"] is JsonObject propertySource) { return Location(propertySource); }
+                if (tag.Name == "Window" && attribute.Name == "Model" &&
+                    offset >= attribute.ValueStart && offset <= attribute.ValueStart + attribute.Value.Length)
+                {
+                    return document.Model is { } name ? Locations(catalog.ModelDefinitions(name)) : null;
+                }
                 if (attribute.Name == "Class" && offset >= attribute.ValueStart && offset <= attribute.End && catalog.ClassDefinition(attribute.Value) is { } classSource) { return Location(classSource); }
                 if (attribute.Name is "Template" or "TargetType" && offset >= attribute.ValueStart && offset <= attribute.End &&
                     catalog.ComponentElement(tag, attribute.Value)?["source"] is JsonObject templateSource) { return Location(templateSource); }
             }
         }
-        if (BoundProperty(catalog, document, offset)?.Property?["source"] is not JsonObject source)
+        if (BoundProperty(catalog, document, offset) is not { } binding)
         {
             return null;
         }
-        string? value = source["uri"]?.GetValue<string>();
-        int line = source["line"]?.GetValue<int>() ?? 0, column = source["column"]?.GetValue<int>() ?? 0;
-        if (string.IsNullOrEmpty(value) || line <= 0)
-        {
-            return null;
-        }
-        string uri = Path.IsPathFullyQualified(value) ? RuntimeModels.SourceUri(value) : value;
-        return new JsonObject
-        {
-            ["uri"] = uri,
-            ["range"] = new JsonObject
-            {
-                ["start"] = new JsonObject { ["line"] = line - 1, ["character"] = Math.Max(0, column - 1) },
-                ["end"] = new JsonObject { ["line"] = line - 1, ["character"] = Math.Max(0, column - 1) }
-            }
-        };
+        var source = binding.Property?["source"] as JsonObject;
+        return LanguageCatalog.IsSource(source) ? Location(source!) : null;
     }
 
     internal static JsonArray Symbols(FleckDocument document)
@@ -574,6 +731,21 @@ internal static class LanguageFeatures
         {
             diagnostics.Add(new JsonObject { ["range"] = document.Range(start, end), ["severity"] = severity, ["code"] = code, ["source"] = "sunfleck", ["message"] = message });
         }
+        if (document.Window?.Find("Model") is { } declared && document.Model is { } modelName &&
+            catalog.Index is { } index)
+        {
+            if (modelName.Contains("::", StringComparison.Ordinal) && index.Project.Language != "cpp" ||
+                modelName.Contains('.') && index.Project.Language != "csharp")
+            {
+                Add(declared.ValueStart, declared.ValueStart + declared.Value.Length, "model_language",
+                    catalog.Localize("模型命名空间与工程语言不匹配。", "Model namespace does not match the project language."));
+            }
+            else if (index.Types.Length > 1 && catalog.Model(modelName).Data is null)
+            {
+                Add(declared.ValueStart, declared.ValueStart + declared.Value.Length, "model_ambiguous",
+                    catalog.Localize("模型名称不唯一。", "Ambiguous model name."));
+            }
+        }
         foreach (var typeError in catalog.ComponentTypeErrors) {
             Add(0, Math.Min(1, document.Text.Length), typeError.Id, typeError.GetMessage());
             if (typeError.Location.IsInSource) {
@@ -640,9 +812,17 @@ internal static class LanguageFeatures
                         Add(attribute.Start, attribute.Start + attribute.Name.Length, "unknown_attribute", $"Unknown property '{attribute.Name}' on {tag.Name}.");
                         continue;
                     }
-                    if (tag.Name == "DataTrigger" && attribute.Name == "Binding" && Binding(attribute) is not null) continue;
+                    if (tag.Name == "DataTrigger" && attribute.Name == "Binding" && Binding(attribute) is not null)
+                    {
+                        continue;
+                    }
+
                     if (attribute.Value.StartsWith("{StaticResource ", StringComparison.Ordinal) ||
-                        attribute.Value.StartsWith("{DynamicResource ", StringComparison.Ordinal)) continue;
+                        attribute.Value.StartsWith("{DynamicResource ", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
                     if (attribute.Value.StartsWith('{') && !attribute.Value.StartsWith("{}", StringComparison.Ordinal)) {
                         if (schema["binding"]?.GetValue<bool>() != true) {
                             Add(attribute.Start, attribute.End, "property_not_bindable", $"{tag.Name}.{attribute.Name} does not support binding.");
@@ -711,15 +891,34 @@ internal static class LanguageFeatures
                     continue;
                 }
                 var property = model["properties"]!.AsArray().FirstOrDefault(property => property!["path"]!.GetValue<string>() == path.Value)?.AsObject();
+                if (model["sourceOnly"] is not null && path.Value.LastIndexOf('.') is > 0 and var dot &&
+                    catalog.Index?.ContextModel(BindingResolver.Context(tag, attribute.Name) + path.Value[..dot]) is { } nested)
+                {
+                    model = nested;
+                    string leaf = path.Value[(dot + 1)..];
+                    property = model["properties"]!.AsArray().FirstOrDefault(p => p?["path"]?.ToString() == leaf)?.AsObject();
+                }
                 int severity = uncertainty is null ? 1 : 3;
                 if (property is null)
                 {
-                    if (path.Value.Contains('.') && model["properties"]!.AsArray().Any(p => p?["path"]?.GetValue<string>() == path.Value.Split('.')[0] && p?["type"]?.GetValue<string>() == "model")) continue;
+                    if (model["sourceOnly"] is not null && uncertainty is not null)
+                    {
+                        continue;
+                    }
+                    if (path.Value.Contains('.') && model["properties"]!.AsArray().Any(p => p?["path"]?.GetValue<string>() == path.Value.Split('.')[0] && p?["type"]?.GetValue<string>() == "model"))
+                    {
+                        continue;
+                    }
+
                     Add(path.Start, path.Start + path.Value.Length, "path_missing", catalog.Localize($"模型 {document.Model} 未导出路径 {path.Value}。", $"Model {document.Model} does not export path {path.Value}."), severity);
                     continue;
                 }
                 string mode = Option(parts, "Mode", "Default");
-                if (parts.Any(part => part.Name == "Converter")) continue;
+                if (property["type"]?.ToString() == "unknown" || parts.Any(part => part.Name == "Converter"))
+                {
+                    continue;
+                }
+
                 bool twoWay = mode == "TwoWay" || mode == "Default" && catalog.Attribute(document, tag, attribute.Name)?["defaultMode"]?.GetValue<string>() == "TwoWay";
                 if (twoWay && property["writable"]?.GetValue<bool>() != true)
                 {

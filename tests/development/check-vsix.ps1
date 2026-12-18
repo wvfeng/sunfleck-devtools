@@ -23,7 +23,7 @@ try {
             throw "VSIX asset cannot be resolved: $assetPath"
         }
     }
-    foreach ($required in @('server/Sunfleck.Development.dll', 'server/Sunfleck.Development.runtimeconfig.json', 'server/Sunfleck.Development.deps.json', 'server/Sunfleck.dll', 'server/sunfleck_native.dll', 'server/Sunfleck.ComponentGenerator.dll', 'server/Microsoft.CodeAnalysis.dll', 'server/Microsoft.CodeAnalysis.CSharp.dll', 'server/types/Elements.cs', 'server/types/Components.cs')) {
+    foreach ($required in @('server/Sunfleck.Development.dll', 'server/Sunfleck.Development.runtimeconfig.json', 'server/Sunfleck.Development.deps.json', 'server/Sunfleck.dll', 'server/sunfleck_native.dll', 'server/Sunfleck.ComponentGenerator.dll', 'server/Microsoft.CodeAnalysis.dll', 'server/Microsoft.CodeAnalysis.CSharp.dll', 'server/Microsoft.CodeAnalysis.Workspaces.MSBuild.dll', 'server/Microsoft.Build.Locator.dll', 'server/BuildHost-netcore/Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.dll', 'server/types/Elements.cs', 'server/types/Components.cs')) {
         if ($null -eq $archive.GetEntry($required)) {
             throw "VSIX is missing $required"
         }

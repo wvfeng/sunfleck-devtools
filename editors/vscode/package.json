@@ -2,7 +2,7 @@
   "name": "sunfleck",
   "displayName": "Sunfleck Fleck",
   "description": "Fleck language service for Sunfleck C, C++ and C# applications.",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "publisher": "sunfleck",
   "license": "MIT",
   "engines": {
@@ -43,6 +43,7 @@
       }
     ],
     "commands": [
+      { "command": "sunfleck.symbolStatus", "title": "Sunfleck: 查看语言服务和符号索引状态" },
       {
         "command": "sunfleck.restartLanguageServer",
         "title": "Sunfleck: 重启语言服务"
@@ -154,7 +155,7 @@
           "name": "Sunfleck 对象树"
         }
       ],
-      "sunfleck.inspector": [
+      "sunfleck-inspector": [
         {
           "id": "sunfleck.properties",
           "type": "webview",
@@ -203,6 +204,12 @@
           "default": [],
           "description": "模型元数据路径，留空时搜索当前工作区文件夹。 / Model metadata paths. Leave empty to discover files in the current workspace folder."
         },
+        "sunfleck.libclangPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "可选的 libclang 动态库或安装目录，仅使用用户设置。 / Optional user-level libclang library or installation directory."
+        },
         "sunfleck.debugPipe": {
           "type": "string",
           "scope": "resource",
@@ -214,7 +221,7 @@
     "viewsContainers": {
       "panel": [
         {
-          "id": "sunfleck.inspector",
+          "id": "sunfleck-inspector",
           "title": "Sunfleck",
           "icon": "media/inspector.svg"
         }
@@ -225,7 +232,7 @@
     "vscode-languageclient": "^9.0.1"
   },
   "scripts": {
-    "check": "node --check extension.js && node --check inspector.js && node --check browser-inspector.js && node --check inspector-tree.js && node --check media/inspector-tree.js && node --check media/inspector-properties.js && node --check configuration.js && node --check language.js && node --check scripts/prepare-server.js",
+    "check": "node --check extension.js && node --check definition-progress.js && node --check symbol-bridge.js && node --check inspector.js && node --check browser-inspector.js && node --check inspector-tree.js && node --check media/inspector-tree.js && node --check media/inspector-properties.js && node --check configuration.js && node --check language.js && node --check scripts/prepare-server.js",
     "prepare-server": "node scripts/prepare-server.js",
     "package": "npm run prepare-server && vsce package --allow-missing-repository"
   },
