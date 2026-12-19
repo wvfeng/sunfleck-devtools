@@ -89,9 +89,9 @@ Pipe 宿主默认加载扩展源码及 `out/windows-dev/service`，可用 `-Exte
 需要 Windows、PowerShell 7、Node、VS Code、.NET 和 [开发工具构建](../../../core/docs/building.md#开发工具构建) 生成的 C／C++／C# 元数据。包从当前源码正常构建；建议显式传入实际包路径：
 
 ```powershell
-& ./tests/development/vscode-acceptance.ps1 -Package out/1.0.3/Sunfleck-VSCode-win-x64.vsix
-& ./tests/development/vscode-acceptance.ps1 -Package out/1.0.3/Sunfleck-VSCode-win-x64.vsix -Suite editing,unicode -TimeoutSeconds 240
-& ./tests/development/vscode-acceptance.ps1 -Package out/1.0.3/Sunfleck-VSCode-win-x64.vsix -Suite components,unicode -TimeoutSeconds 60
+& ./tests/development/vscode-acceptance.ps1 -Package out/1.0.4/Sunfleck-VSCode-win-x64.vsix
+& ./tests/development/vscode-acceptance.ps1 -Package out/1.0.4/Sunfleck-VSCode-win-x64.vsix -Suite editing,unicode -TimeoutSeconds 240
+& ./tests/development/vscode-acceptance.ps1 -Package out/1.0.4/Sunfleck-VSCode-win-x64.vsix -Suite components,unicode -TimeoutSeconds 60
 ```
 
 每组使用隔离 profile／extensions／shared-data，结果位于 `out/devtools/vscode-current/run-*`。合成数据验证编辑器行为，不能代替实际 App 验收。部分 editing／unicode 独立审计仍含历史包身份对照，使用前核对适用条件。
