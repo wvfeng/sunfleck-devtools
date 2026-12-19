@@ -456,7 +456,8 @@ internal sealed partial class LanguageCatalog
         foreach (var property in properties)
         {
             if (property is not JsonObject || property["path"] is not JsonValue path || !path.TryGetValue<string>(out var text) || string.IsNullOrEmpty(text) || !paths.Add(text) ||
-                property["type"]?.GetValue<string>() is not ("string" or "bool" or "integer" or "number" or "command" or "model") ||
+                property["type"]?.GetValue<string>() is not ("string" or "bool" or "integer" or "number" or "command" or "model" or
+                    "color" or "thickness" or "cornerRadius" or "point" or "size" or "matrix" or "length" or "enum") ||
                 property["writable"] is not JsonValue writable || !writable.TryGetValue<bool>(out _))
             {
                 throw new InvalidDataException("Invalid or duplicate model property.");

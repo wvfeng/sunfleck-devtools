@@ -58,7 +58,7 @@ internal sealed class DebugInspector
         {
             throw new IOException("The inspector Pipe no longer belongs to the selected application.");
         }
-        using var reader = new StreamReader(client, Encoding.UTF8, false, 4096, leaveOpen: true);
+        using var reader = new StreamReader(client, Encoding.UTF8, false, 65536, leaveOpen: true);
         using var writer = new StreamWriter(client, new UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true };
         var request = new JsonObject { ["method"] = method };
         if (parameters["debugSession"] is { } session)
@@ -71,6 +71,12 @@ internal sealed class DebugInspector
             if (parameters["object"] is { } objectId) { request["object"] = objectId.DeepClone(); }
         }
         await writer.WriteLineAsync(request.ToJsonString().AsMemory(), timeout.Token).ConfigureAwait(false);
+        // Give the UI thread a separate bounded budget to generate and stream large
+        // snapshots. Connecting to a missing app and interactive commands stay short.
+        if (method == "snapshot")
+        {
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        }
         var line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false) ?? throw new IOException("The debug service closed the connection.");
         var response = JsonNode.Parse(line)?.AsObject() ?? throw new InvalidDataException("Invalid debug service response.");
         if (response["error"] is { } error)

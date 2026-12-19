@@ -1,9 +1,14 @@
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Sunfleck;
 using Sunfleck.Development;
 
 internal static class DebugInspectorTests
 {
+    [DllImport("sunfleck_native", EntryPoint = "ui_app_enable_debug_server", CallingConvention = CallingConvention.Cdecl)]
+    private static extern Result EnableNativeServer(nint app, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+
     private static string EncodedDrive(string uri) => uri[..8] + uri[8..].Replace(":/", "%3A/", StringComparison.Ordinal);
 
     private static void Check(bool condition, string message)
@@ -27,8 +32,21 @@ internal static class DebugInspectorTests
         throw new InvalidOperationException("Invalid inspector operation was accepted.");
     }
 
-    internal static void Run()
+    internal static void Run(bool slowReader = false)
     {
+        var properties = new JsonArray();
+        foreach (string type in new[] { "enum", "color", "thickness", "cornerRadius", "point", "size", "matrix", "length" })
+        {
+            properties.Add(new JsonObject { ["path"] = "view." + type, ["type"] = type, ["writable"] = false });
+        }
+        var metadata = new JsonObject { ["name"] = "ViewState", ["properties"] = properties };
+        LanguageCatalog.ValidateModel(metadata);
+        properties.Add(properties[0]!.DeepClone());
+        Rejected(() => LanguageCatalog.ValidateModel(metadata));
+        properties[^1]!["path"] = "view.unsupported";
+        properties[^1]!["type"] = "unsupported";
+        Rejected(() => LanguageCatalog.ValidateModel(metadata));
+
         var graph = JsonNode.Parse("""
             {"version":1,"timestamp":1,"windows":[{"id":0},{"id":1}],"nodes":[
             {"id":"9007199254740993","parent":"2","window":0},
@@ -170,7 +188,51 @@ internal static class DebugInspectorTests
         app.EnableDebugServer(null);
         app.EnableDebugServer(pipe);
         Check(Read()["debugSession"]!.GetValue<string>() != session, "Reopening a Pipe reused a retired session.");
+        // Keep more than three pipe buffers in flight while the consumer makes slow progress.
+        for (int i = 0; i < 2048; i++)
+        {
+            model.Add("LargeSnapshotProperty" + i, () => "value");
+        }
+        var large = Read();
+        Check(large["inspector"]!["models"]![modelId]!["properties"]!.AsArray().Count >= 2048,
+            "Large snapshot lost model properties.");
+        // The slow reader requires a Core build with progress-based write timeouts.
+        if (!slowReader)
+        {
+            app.EnableDebugServer(null);
+            return;
+        }
+        bool ReadSlowly()
+        {
+            using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut);
+            client.Connect(2000);
+            client.Write("{\"method\":\"snapshot\"}\n"u8);
+            using var data = new MemoryStream();
+            var block = new byte[65536];
+            for (int i = 0; i < 2; i++)
+            {
+                client.ReadExactly(block);
+                data.Write(block);
+                Thread.Sleep(1150);
+            }
+            while (data.GetBuffer()[data.Length - 1] != '\n')
+            {
+                int count = client.Read(block);
+                Check(count > 0, $"Snapshot truncated at {data.Length} bytes.");
+                data.Write(block, 0, count);
+            }
+            data.Position = 0;
+            Check(JsonNode.Parse(data)?["result"]?["debugSession"] is not null, "Invalid large snapshot.");
+            return true;
+        }
+        Pump(ReadSlowly);
         app.EnableDebugServer(null);
+        if (OperatingSystem.IsWindows())
+        {
+            var handle = typeof(App).GetProperty("Handle", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            Check(EnableNativeServer((nint)handle!.GetValue(app)!, pipe) == Result.Ok, "Native pipe did not start.");
+            Pump(ReadSlowly);
+        }
     }
 
     private static void CheckLanguageSync(string pipe, string uri)

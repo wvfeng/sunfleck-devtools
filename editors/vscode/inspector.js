@@ -329,7 +329,7 @@ function registerInspector(context, debugRequest) {
                     return;
                 }
                 if (next.version !== 1 || !Array.isArray(next.nodes) || !Array.isArray(next.windows) || !Number.isFinite(next.timestamp)) {
-                    throw new Error(tr('不支持的快照格式', 'Unsupported snapshot format'));
+                    throw new SyntaxError(tr('不支持的快照格式', 'Unsupported snapshot format'));
                 }
                 lastError = '';
                 retryDelay = 500;
@@ -390,7 +390,9 @@ function registerInspector(context, debugRequest) {
             } catch (error) {
                 retryAt = Date.now() + retryDelay;
                 retryDelay = Math.min(2000, retryDelay * 2);
-                const unavailable = snapshot ?
+                const unavailable = error.code === -32001 || error instanceof SyntaxError ?
+                    tr('快照解析失败，请查看“输出”中的“Sunfleck 检查器”', 'Snapshot parsing failed. See Sunfleck Inspector output.') :
+                    snapshot ?
                     tr('应用连接中断或暂停，等待恢复', 'Application disconnected or paused; waiting to reconnect') :
                     waiting;
                 if (!disposed && lastError !== error.message) {

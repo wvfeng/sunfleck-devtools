@@ -291,6 +291,10 @@ internal static class Program
             {
                 Identity.Models.ModelIdentityTests.Run();
             }
+            else if (args.Length == 1 && args[0] == "--debug-inspector")
+            {
+                DebugInspectorTests.Run(slowReader: true);
+            }
             else if (args.Length == 1 && args[0] == "--editor")
             {
                 VerifyEditor();

@@ -111,6 +111,10 @@ internal sealed class LspServer(Stream input, Stream output)
             if (id is not null)
             {
                 int code = error is OperationCanceledException ? -32800 : error is NotSupportedException ? -32601 : -32602;
+                if (method == "sunfleck/debugSnapshot" && error is (InvalidDataException or System.Text.Json.JsonException))
+                {
+                    code = -32001;
+                }
                 Send(new JsonObject
                 {
                     ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(),
