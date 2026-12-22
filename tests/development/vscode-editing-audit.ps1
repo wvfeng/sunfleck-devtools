@@ -28,7 +28,7 @@ Check ($summary.Suites.Count -eq 1 -and $summary.Suites[0].Suite -eq 'editing' -
 Check ($hostResult.errors.Count -eq 0 -and $hostResult.passed.Count -eq 5 -and $hostResult.workspaceTrusted -and
     $hostResult.extensionPath -eq $fixture.Installed) 'Host result or installed extension differs.'
 Check ($matrix.clientInstances -eq 1 -and $matrix.servicePid -gt 0 -and
-    $matrix.clientModule -eq (Join-Path $fixture.Installed 'node_modules/vscode-languageclient/lib/node/main.js')) 'Expected one actual installed client.'
+    $matrix.clientModule -eq (Join-Path $fixture.Installed 'dist/language-client.js')) 'Expected one actual installed client.'
 Check ($matrix.protocolRecords -eq $protocol.Count -and $matrix.actions -eq $actions.Count -and
     @($protocol | Where-Object { $_.error -or $_.servicePid -ne $matrix.servicePid }).Count -eq 0) 'Protocol errors or service identity changed.'
 $packageHash = Hash $summary.Package
@@ -51,7 +51,7 @@ try {
             $changed += $entry.FullName
         }
     }
-    foreach ($relative in @('extension.js', 'inspector.js', 'language.js', 'package.json', 'server/Sunfleck.Development.dll', 'server/Sunfleck.dll', 'server/sunfleck_native.dll')) {
+    foreach ($relative in @('dist/extension.js', 'dist/language-client.js', 'package.json', 'server/Sunfleck.Development.dll', 'server/Sunfleck.dll', 'server/sunfleck_native.dll')) {
         $hash = Entry-Hash ($archive.GetEntry('extension/' + $relative))
         $source = if ($relative.StartsWith('server/')) { Join-Path $provenance.ServerDirectory $relative.Substring(7) }
             else { Join-Path $root ('editors/vscode/' + $relative) }

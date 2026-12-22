@@ -35,7 +35,7 @@ exports.run = async function () {
         assert.ok(extension, 'Sunfleck extension must be installed');
         // Observe the ordinary automatic connection, without manually activating or connecting.
         await until(() => extension.isActive, 'Sunfleck did not activate automatically');
-        const modulePath = path.join(extension.extensionPath, 'node_modules/vscode-languageclient/lib/node/main.js');
+        const modulePath = path.join(extension.extensionPath, 'dist/language-client.js');
         const loaded = Object.values(require.cache).find(entry => path.resolve(entry.filename).toLowerCase() === modulePath.toLowerCase());
         prototype = loaded.exports.LanguageClient.prototype;
         original = prototype.sendRequest;

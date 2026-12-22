@@ -27,6 +27,5 @@ runs:
         npm run prepare-server -- "../../$SERVER_DIRECTORY"
         node ../../tests/development/lsp-smoke.js server/Sunfleck.Development.dll
         SUNFLECK_LEGACY=1 node ../../tests/development/lsp-smoke.js server/Sunfleck.Development.dll
-        cp ../../LICENSE LICENSE
-        npx --no-install vsce package --allow-missing-repository --target "$VSIX_TARGET" \
+        npm run vsix -- --target "$VSIX_TARGET" \
           --out "../../$OUTPUT_DIRECTORY/Sunfleck-VSCode-${VSIX_TARGET/#win32-/win-}.vsix"

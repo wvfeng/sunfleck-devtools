@@ -18,7 +18,7 @@ module.exports = async function editing({ fixturePath, output, result, extension
         fs.appendFileSync(path.join(output, 'editing-protocol.jsonl'), JSON.stringify(value) + '\n');
     };
     await extension.activate();
-    const modulePath = path.join(extension.extensionPath, 'node_modules/vscode-languageclient/lib/node/main.js');
+    const modulePath = path.join(extension.extensionPath, 'dist/language-client.js');
     const loaded = Object.values(require.cache).filter(value => path.resolve(value.filename).toLowerCase() === path.resolve(modulePath).toLowerCase());
     assert.equal(loaded.length, 1);
     const prototype = loaded[0].exports.LanguageClient.prototype;

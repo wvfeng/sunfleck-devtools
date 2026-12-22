@@ -62,8 +62,13 @@ async function run() {
                 nodes: [{ id: '1', parent: '0', window: 0, type: 'Button' }],
                 bindingDiagnostics: { diagnostics: [diagnostic] } };
             const snapshot = await serve(() => frame);
-            await vscode.commands.executeCommand('sunfleck.inspectSnapshot', snapshot);
-            const actual = await vscode.commands.executeCommand('sunfleck.inspectBindingDiagnostic', diagnostic);
+            const inspectDiagnostic = async () => {
+                await vscode.commands.executeCommand('sunfleck.inspectSnapshot', snapshot);
+                // Opening the view starts its first snapshot request asynchronously.
+                return until(() => vscode.commands.executeCommand('sunfleck.inspectBindingDiagnostic', diagnostic),
+                    value => value !== undefined, 'Binding diagnostic was not loaded');
+            };
+            const actual = await inspectDiagnostic();
             assert.equal(actual.page, '3');
             assert.equal(actual.model, '2');
             assert.equal(actual.occurrences, 3);
@@ -74,15 +79,13 @@ async function run() {
             frame.nodes = [];
             frame.timestamp += 1;
 
-            await vscode.commands.executeCommand('sunfleck.inspectSnapshot', snapshot);
-            assert.equal((await vscode.commands.executeCommand('sunfleck.inspectBindingDiagnostic', diagnostic)).active, false);
+            assert.equal((await inspectDiagnostic()).active, false);
             assert.ok(vscode.window.activeTextEditor.selection.active.isEqual(at));
             result.passed.push('recovered-diagnostic-with-retired-object');
             delete diagnostic.propertySource;
             frame.timestamp += 1;
 
-            await vscode.commands.executeCommand('sunfleck.inspectSnapshot', snapshot);
-            await vscode.commands.executeCommand('sunfleck.inspectBindingDiagnostic', diagnostic);
+            await inspectDiagnostic();
             assert.equal(vscode.window.activeTextEditor.selection.active.line, 1);
             assert.equal(vscode.window.activeTextEditor.selection.active.character, 0);
             result.passed.push('legacy-diagnostic-source-fallback');

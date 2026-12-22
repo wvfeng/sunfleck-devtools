@@ -20,7 +20,7 @@ exports.run = async function () {
     try {
         const extension = vscode.extensions.getExtension('sunfleck.sunfleck');
         await extension.activate();
-        const modulePath = path.join(extension.extensionPath, 'node_modules/vscode-languageclient/lib/node/main.js');
+        const modulePath = path.join(extension.extensionPath, 'dist/language-client.js');
         const loaded = Object.values(require.cache).find(entry => path.resolve(entry.filename).toLowerCase() === modulePath.toLowerCase());
         prototype = loaded.exports.LanguageClient.prototype; original = prototype.sendRequest;
         prototype.sendRequest = function (method, params, ...rest) {

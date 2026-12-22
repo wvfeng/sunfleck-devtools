@@ -30,7 +30,7 @@ if ($InstalledPackage) {
 }
 if ($DisableCycle -and (!$InstalledPackage -or $Suite -ne 'extension-lifecycle')) { throw 'DisableCycle requires an isolated InstalledPackage and extension-lifecycle suite.' }
 $artifactPaths = @(
-    (Join-Path $ExtensionPath 'extension.js'), (Join-Path $ExtensionPath 'inspector.js'),
+    (Join-Path $ExtensionPath 'dist/extension.js'), (Join-Path $ExtensionPath 'dist/language-client.js'),
     (Join-Path $root 'tests/development/fixtures/legacy-demos/counter/bin/Debug/net10.0/Counter.dll'),
     (Join-Path $root 'tests/development/fixtures/legacy-demos/counter/bin/Debug/net10.0/Sunfleck.dll'),
     (Join-Path $root 'tests/development/fixtures/legacy-demos/counter/bin/Debug/net10.0/sunfleck_native.dll'),

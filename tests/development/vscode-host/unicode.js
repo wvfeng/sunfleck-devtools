@@ -18,7 +18,7 @@ module.exports = async function unicode({ fixturePath, output, result, extension
     let stage = 'opening';
     const clients = new Set(), records = [], originals = new Map(), cases = [], subscriptions = [];
     await extension.activate();
-    const modulePath = path.join(extension.extensionPath, 'node_modules/vscode-languageclient/lib/node/main.js');
+    const modulePath = path.join(extension.extensionPath, 'dist/language-client.js');
     const modules = Object.values(require.cache).filter(value => local(value.filename) === local(modulePath));
     assert.equal(modules.length, 1);
     const prototype = modules[0].exports.LanguageClient.prototype;

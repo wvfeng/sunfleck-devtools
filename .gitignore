@@ -12,6 +12,8 @@
 **/__pycache__/
 *.pyc
 /editors/vscode/server/
+/editors/vscode/dist/
+/editors/vscode/LICENSE
 /editors/vscode/*.vsix
 
 # Local IDE state; shared .vscode settings and lockfiles stay versioned

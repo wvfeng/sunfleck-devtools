@@ -28,7 +28,7 @@ Check ($summary.Suites.Count -eq 1 -and $summary.Suites[0].Suite -eq 'unicode' -
 Check ($hostResult.errors.Count -eq 0 -and $hostResult.passed.Count -eq 7 -and $hostResult.workspaceTrusted -and
     $hostResult.extensionPath -eq $fixture.Installed) 'Host result or package identity differs.'
 Check ($matrix.clientInstances -eq 1 -and $matrix.servicePid -gt 0 -and
-    $matrix.clientModule -eq (Join-Path $fixture.Installed 'node_modules/vscode-languageclient/lib/node/main.js') -and
+    $matrix.clientModule -eq (Join-Path $fixture.Installed 'dist/language-client.js') -and
     $matrix.source -eq $fixture.Source -and $matrix.fleck -eq $fixture.Fleck) 'Actual installed client/source identity differs.'
 Check ($protocol.Count -eq $matrix.protocolRecords -and @($protocol | Where-Object { $_.error -or $_.servicePid -ne $matrix.servicePid }).Count -eq 0) 'Protocol error or service PID changed.'
 $settings = Get-Content -LiteralPath (Join-Path $directory 'profile/User/settings.json') -Raw | ConvertFrom-Json
@@ -43,7 +43,7 @@ $payload = @()
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($summary.Package)
 try {
-    foreach ($relative in @('extension.js', 'inspector.js', 'language.js', 'package.json', 'server/Sunfleck.Development.dll', 'server/Sunfleck.dll', 'server/sunfleck_native.dll')) {
+    foreach ($relative in @('dist/extension.js', 'dist/language-client.js', 'package.json', 'server/Sunfleck.Development.dll', 'server/Sunfleck.dll', 'server/sunfleck_native.dll')) {
         $entry = $archive.GetEntry('extension/' + $relative)
         Check ($null -ne $entry) "Missing package payload: $relative"
         $stream = $entry.Open()

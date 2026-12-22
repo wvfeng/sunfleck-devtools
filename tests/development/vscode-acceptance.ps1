@@ -19,6 +19,8 @@ $nodePath = (Get-Command node -CommandType Application | Select-Object -First 1)
 $buildRoot = [IO.Path]::GetFullPath($BuildDirectory)
 if (!$CSharpModel) { $CSharpModel = Join-Path $buildRoot 'examples/simple/csharp/fleck/CounterFleck.fleckmodel.json' }
 $modelFiles = @((Join-Path $buildRoot 'c.fleckmodel.json'), (Join-Path $buildRoot 'cpp.fleckmodel.json'), [IO.Path]::GetFullPath($CSharpModel))
+# These suites use self-contained fixtures and need no external model exports.
+if (!($Suite | Where-Object { $_ -notin 'editing', 'unicode', 'diagnostics' })) { $modelFiles = @() }
 foreach ($modelFile in $modelFiles) {
     if (!(Test-Path -LiteralPath $modelFile -PathType Leaf)) { throw "Build the development examples first; model metadata missing: $modelFile" }
 }

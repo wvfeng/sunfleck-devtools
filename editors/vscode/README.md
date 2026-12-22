@@ -34,7 +34,9 @@ Fleck 默认在保存时格式化。要关闭此行为，在设置中将 `[fleck
 npm ci --ignore-scripts
 npm run check
 npm run prepare-server
-npx --no-install vsce package --allow-missing-repository --target win32-x64
+npm run vsix -- --target win32-x64
 ```
+
+`npm run vsix` 会自动执行 `npm run bundle`，将扩展入口和语言客户端生成到 `dist/`。从源码启动扩展开发宿主前，以及修改 JavaScript 源码后，请先执行 `npm run bundle`。
 
 其他平台需替换目标平台和随包原生库。调试语言服务时，可以将 `sunfleck.serverPath` 指向本地构建的 `Sunfleck.Development.dll`。

@@ -30,7 +30,7 @@ exports.run = async function () {
         // Do not activate or connect explicitly: this is the user's startup path.
         await until(() => extension.isActive, 'Extension did not activate automatically');
         result.extension = { path: extension.extensionPath, version: extension.packageJSON.version };
-        const modulePath = path.join(extension.extensionPath, 'node_modules/vscode-languageclient/lib/node/main.js');
+        const modulePath = path.join(extension.extensionPath, 'dist/language-client.js');
         const loaded = Object.values(require.cache).find(entry => path.resolve(entry.filename).toLowerCase() === modulePath.toLowerCase());
         prototype = loaded.exports.LanguageClient.prototype;
         original = prototype.sendRequest;

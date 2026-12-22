@@ -38,7 +38,7 @@ exports.run = async function () {
         assert.ok(extension);
         await extension.activate();
         result.extension = { path: extension.extensionPath, version: extension.packageJSON.version };
-        const modulePath = path.join(extension.extensionPath, 'node_modules/vscode-languageclient/lib/node/main.js');
+        const modulePath = path.join(extension.extensionPath, 'dist/language-client.js');
         const loaded = Object.values(require.cache).find(entry => path.resolve(entry.filename).toLowerCase() === path.resolve(modulePath).toLowerCase());
         assert.ok(loaded, 'Installed language client module was not loaded');
         prototype = loaded.exports.LanguageClient.prototype;
