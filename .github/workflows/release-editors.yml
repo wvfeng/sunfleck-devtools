@@ -71,7 +71,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SUNFLECK_CORE_READ_TOKEN || github.token }}
           CORE_REPOSITORY: ${{ vars.SUNFLECK_CORE_REPOSITORY || 'wvfeng/sunfleck-core' }}
-          SDK_TAG: ${{ inputs.sdk_tag || vars.SUNFLECK_SDK_TAG || 'v1.0.4' }}
+          SDK_TAG: ${{ inputs.sdk_tag || vars.SUNFLECK_SDK_TAG || 'v1.1.0' }}
           SDK_PLATFORM: ${{ matrix.sdk }}
         run: |
           $ErrorActionPreference = 'Stop'

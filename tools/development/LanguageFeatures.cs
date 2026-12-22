@@ -161,6 +161,21 @@ internal static class LanguageFeatures
         if (attribute is not null)
         {
             string prefix = attribute.Value[..Math.Min(offset - attribute.ValueStart, attribute.Value.Length)];
+            if (attribute.Name == "Source" && tag.Name == "ResourceDictionary" &&
+                catalog.Schema["standardDictionaries"] is JsonObject dictionaries)
+            {
+                foreach (var entry in dictionaries)
+                {
+                    if (entry.Key.StartsWith(prefix, StringComparison.Ordinal))
+                    {
+                        items.Add(Item(document, entry.Key, attribute.ValueStart, attribute.ValueStart + attribute.Value.Length));
+                    }
+                }
+                if (prefix.StartsWith("sunfleck:", StringComparison.Ordinal))
+                {
+                    return items;
+                }
+            }
             if (attribute.Name == "Name" && tag.Name is "VisualStateGroup" or "VisualState" &&
                 catalog.Schema["visualStateGroups"] is JsonObject groups) {
                 IEnumerable<string> names = tag.Name == "VisualStateGroup" ? groups.Select(pair => pair.Key) :
@@ -208,7 +223,19 @@ internal static class LanguageFeatures
                 string propertyPrefix = prefix[17..].TrimStart();
                 foreach (var property in catalog.BindingOwner(document, tag, "TemplatedParent")?["attributes"]?.AsArray() ?? []) {
                     string name = property!["name"]!.GetValue<string>();
-                    if (name.StartsWith(propertyPrefix, StringComparison.OrdinalIgnoreCase)) { items.Add(Item(document, name, offset - propertyPrefix.Length, offset, detail: property["type"]?.GetValue<string>())); }
+                    if (property["templateState"]?.GetValue<bool>() == true &&
+                        attribute.Name is not ("Visibility" or "Opacity" or "IsEnabled" or "IsHitTestVisible"))
+                    {
+                        continue;
+                    }
+                    if (property["sameNameOnly"]?.GetValue<bool>() == true && name != attribute.Name)
+                    {
+                        continue;
+                    }
+                    if (name.StartsWith(propertyPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        items.Add(Item(document, name, offset - propertyPrefix.Length, offset, detail: property["type"]?.GetValue<string>()));
+                    }
                 }
                 return items;
             }
@@ -376,6 +403,10 @@ internal static class LanguageFeatures
             "FontFamily" => type == "string",
             "Height" or "Width" or "MinWidth" or "MaxWidth" or "MinHeight" or "MaxHeight" => type is "length" or "integer" or "number",
             "HorizontalAlignment" or "VerticalAlignment" => type == "string",
+            "Content" when tag.Name is "ContentControl" or "ContentPresenter" or "Button" or "Expander" &&
+                document.Tags.Any(child => child.Parent == tag && !child.Closing &&
+                    (child.Name == tag.Name + ".ContentTemplate" || child.Name == tag.Name + ".ContentTemplateSelector"))
+                => !twoWay && type is "model" or "string",
             "Text" or "Content" => twoWay ? type == "string" : type is "string" or "bool" or "integer" or "number",
             "Value" when catalog.Attribute(document, tag, "Value")?["binding"]?.GetValue<bool>() == true =>
                 type is "integer" or "number" || type == "bool" && tag.Name is "CheckBox" or "RadioButton" or "Switch" or "ToggleButton",
@@ -492,8 +523,21 @@ internal static class LanguageFeatures
 
     private static IEnumerable<ResourceKey> ResourceKeys(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag use, string attribute, string? documentUri)
     {
-        bool style = attribute == "Style" || use.Name == "Style" && attribute == "BasedOn";
+        bool style = attribute is "Style" or "ItemContainerStyle" || use.Name == "Style" && attribute == "BasedOn";
         string? target = attribute == "Style" ? use.Name.Split(':')[^1] : use.Find("TargetType")?.Value;
+        if (attribute == "ItemContainerStyle" || attribute == "Style" && use.Name == "StyleCase")
+        {
+            var host = use.Name == "StyleCase" ? use.Parent?.Parent : use;
+            target = host?.Name.Split(':')[^1] switch
+            {
+                "ItemsControl" => "TextBlock",
+                "TreeView" => "TreeItem",
+                "DataGrid" => "DataGridRow",
+                "TabView" or "NavigationView" => "TabItem",
+                "MenuBar" or "ToolBar" => "ContentPresenter",
+                _ => "ListItem"
+            };
+        }
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         IEnumerable<ResourceKey> Entries(FleckDocument file, FleckDocument.Tag container, string? uri, int depth) {

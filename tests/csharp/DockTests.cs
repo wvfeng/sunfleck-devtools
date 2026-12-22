@@ -20,12 +20,15 @@ internal static class DockTests
             var dock = app.CreateDock(host);
             app.ApplyTheme(BuiltinTheme.Material3, "<Resource Key='dock.tab_height' Value='31'/>");
             app.LoadTheme(System.Text.Encoding.UTF8.GetBytes("FLKTH\u0001<Theme Version='1' Base='Fluent2'/>"));
-            var content = app.CreateNode(NodeKind.TextArea);
+            var content = app.CreateNode(NodeKind.TextBox);
+            content.SetProperty(PropertyTarget.AcceptsReturn, true);
             content.Text = "Managed content survives docking";
             var editor = dock.Register("editor.文档", "编辑器", content);
             editor.SetIcon("D");
             var peer = dock.Register("peer", "Peer", app.CreateNode(NodeKind.Panel));
-            var tool = dock.Register("tool", "Explorer", app.CreateNode(NodeKind.TextArea), DockKind.Tool);
+            var explorer = app.CreateNode(NodeKind.TextBox);
+            explorer.SetProperty(PropertyTarget.AcceptsReturn, true);
+            var tool = dock.Register("tool", "Explorer", explorer, DockKind.Tool);
             dock.CaptureDefault();
             app.AdvanceAnimationClock(0);
             content.StartAnimation(PropertyTarget.Opacity,new Timeline(
@@ -133,7 +136,7 @@ internal static class DockTests
         }
         using (var app = new App(Renderer.Software, headless: true))
         {
-            app.LoadFleck("<Window xmlns='urn:sunfleck:v1'><DockHost Id='dock'><DockGroup><DockDocument Id='doc' Title='Document'><TextArea Text='Fleck content'/></DockDocument></DockGroup></DockHost></Window>");
+            app.LoadFleck("<Window xmlns='urn:sunfleck:v1'><DockHost Id='dock'><DockGroup><DockDocument Id='doc' Title='Document'><TextBox AcceptsReturn='true' Text='Fleck content'/></DockDocument></DockGroup></DockHost></Window>");
             var dock = app.CreateDock(app.FindFleckNode("dock"));
             app.OpenWindow();
             app.Poll();

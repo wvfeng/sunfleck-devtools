@@ -16,7 +16,7 @@ Visual Studio 通过解决方案打开，VS Code 的打包说明见 [扩展 READ
 
 补发已有标签时，在 GitHub Actions 从默认分支运行 **Publish editor extensions**，将 `release_tag` 填为已有标签，并将 `editor` 保持为 `auto`。工作流会从该标签的提交构建并上传资产。留空 `release_tag` 时可手动验证构建，生成的 VSIX 可在 Actions 中下载。
 
-DevTools 1.0.4 配套 Core SDK `v1.0.4`。工作流按手动输入 `sdk_tag`、仓库变量 `SUNFLECK_SDK_TAG`、默认 `v1.0.4` 的顺序选取 SDK，解包后先运行 Model 命名空间测试。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
+DevTools 1.1.0 配套 Core SDK `v1.1.0`。工作流按手动输入 `sdk_tag`、仓库变量 `SUNFLECK_SDK_TAG`、默认 `v1.1.0` 的顺序选取 SDK，解包后先运行 Model 命名空间测试。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
 
 发布编辑器前，先确认配套 Core Release 已提供 Windows x64、Linux x64 和 macOS ARM64 的 SDK，再以留空 `release_tag` 的方式运行编辑器构建矩阵，检查产物和加载的语言服务版本。Windows 的复验步骤见 [模型语义验收](tests/development/SEMANTICS.md)。
 

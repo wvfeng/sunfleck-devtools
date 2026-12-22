@@ -10,10 +10,158 @@ internal static class ElementTypeTests
     internal static void Run()
     {
         var catalog = new LanguageCatalog();
+        const string dictionaryPrefix = "<Window xmlns='urn:sunfleck:v1'><Window.Resources><ResourceDictionary Source='sunfleck:";
+        var dictionaryKeys = LanguageFeatures.Complete(catalog, new FleckDocument(dictionaryPrefix), dictionaryPrefix.Length)
+            .Select(item => item?["label"]?.GetValue<string>()).ToArray();
+        Check(dictionaryKeys.Contains("sunfleck:Standard") && dictionaryKeys.Contains("sunfleck:Standard.Dark"),
+            "Standard dictionaries should be discoverable without a workspace folder");
+        const string standardPrefix = dictionaryPrefix + "Standard.Dark'/></Window.Resources><Button Style='{StaticResource Sf";
+        var standardKeys = LanguageFeatures.Complete(catalog, new FleckDocument(standardPrefix), standardPrefix.Length)
+            .Select(item => item?["label"]?.GetValue<string>()).ToArray();
+        Check(standardKeys.Contains("SfAction") && standardKeys.Contains("SfQuietAction") && !standardKeys.Contains("SfSwitch"),
+            "Standard dictionary style completion should follow merged dictionaries and filter by target");
+        var standardPage = new FleckDocument(standardPrefix + "Action}' Content='Save'/></Window>");
+        var standardIssues = LanguageFeatures.Diagnostics(catalog, standardPage);
+        Check(standardIssues.Count == 0, "Standard styles " + standardIssues.ToJsonString());
+        var templates = new FleckDocument("""
+            <Window xmlns="urn:sunfleck:v1">
+              <StackPanel>
+                <ListView>
+                  <ListView.ItemTemplateSelector Path="Kind">
+                    <DataTemplate Key="File"><TextBlock Text="file"/></DataTemplate>
+                  </ListView.ItemTemplateSelector>
+                </ListView>
+                <DataGrid>
+                  <DataGrid.RowTemplate><Grid><Border/><DataGridCellsPresenter/></Grid></DataGrid.RowTemplate>
+                  <DataGrid.Columns>
+                    <DataGridTemplateColumn Header="Name">
+                      <DataGridTemplateColumn.CellTemplateSelector Path="Kind">
+                        <DataTemplate Key="Special"><TextBlock Text="special"/></DataTemplate>
+                      </DataGridTemplateColumn.CellTemplateSelector>
+                      <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate><TextBlock Text="item"/></DataTemplate>
+                      </DataGridTemplateColumn.CellTemplate>
+                      <DataGridTemplateColumn.CellEditingTemplate>
+                        <DataTemplate><TextBox Text="{Binding Name, Mode=TwoWay}"/></DataTemplate>
+                      </DataGridTemplateColumn.CellEditingTemplate>
+                    </DataGridTemplateColumn>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Window>
+            """);
+        const string itemsFace = "<ControlTemplate xmlns='urn:sunfleck:v1' Class='Example.Frame' Namespace='urn:test' TargetType='ItemsControl'><Border><ItemsPresenter/></Border></ControlTemplate>";
+        foreach (string owner in new[] { "ComboBox", "TabView", "NavigationView", "MenuBar", "ToolBar" })
+        {
+            string? selection = owner switch
+            {
+                "ComboBox" => "SelectionBoxItemTemplate",
+                "TabView" or "NavigationView" => "ContentTemplate",
+                _ => null
+            };
+            string body = $"<{owner}.ItemTemplate><DataTemplate><TextBlock Text='title'/></DataTemplate></{owner}.ItemTemplate>";
+            if (selection is not null)
+            {
+                body += $"<{owner}.{selection}Selector Path='Kind'><DataTemplate Key='A'><TextBlock Text='selected'/></DataTemplate></{owner}.{selection}Selector>";
+            }
+            var page = new FleckDocument($"<Window xmlns='urn:sunfleck:v1'><{owner}>{body}</{owner}></Window>");
+            var options = catalog.Children(page, page.Tags.First(tag => tag.Name == owner)).ToArray();
+            Check(options.Contains(owner + ".ItemTemplateSelector") && options.Contains(owner + ".ItemContainerStyleSelector"), owner);
+            Check(options.Contains(owner + ".SelectionBoxItemTemplate") == (owner == "ComboBox"), owner);
+            Check(options.Contains(owner + ".ContentTemplate") == (owner is "TabView" or "NavigationView"), owner);
+            var issues = LanguageFeatures.Diagnostics(catalog, page);
+            Check(issues.Count == 0, owner + " template diagnostics " + issues.ToJsonString());
+        }
+        var faceDoc = new FleckDocument(itemsFace);
+        Check(catalog.Children(faceDoc, faceDoc.Tags.First(tag => tag.Name == "Border")).Contains("ItemsPresenter"),
+            "ItemsControl templates expose the items slot");
+        var faceErrors = LanguageFeatures.Diagnostics(catalog, faceDoc);
+        Check(faceErrors.Count == 0, "ItemsPresenter diagnostics " + faceErrors.ToJsonString());
+        var actionDoc = new FleckDocument(itemsFace.Replace("ItemsControl", "Button"));
+        Check(!catalog.Children(actionDoc, actionDoc.Tags.First(tag => tag.Name == "Border")).Contains("ItemsPresenter"),
+            "ItemsPresenter is specific to ItemsControl");
+        var panels = new FleckDocument("""
+            <Window xmlns="urn:sunfleck:v1"><StackPanel>
+              <ItemsControl><ItemsControl.ItemsPanel><WrapPanel/></ItemsControl.ItemsPanel></ItemsControl>
+              <ListView><ListView.ItemsPanel><UniformGrid Columns="3"/></ListView.ItemsPanel></ListView>
+            </StackPanel></Window>
+            """);
+        var panelIssues = LanguageFeatures.Diagnostics(catalog, panels);
+        Check(panelIssues.Count == 0, "ItemsPanel diagnostics: " + panelIssues.ToJsonString());
+        var styles = new FleckDocument("""
+            <Window xmlns="urn:sunfleck:v1"><StackPanel>
+              <StackPanel.Resources>
+                <Style Key="Row" TargetType="ListItem"><Setter Property="Opacity" Value="0.5"/></Style>
+                <Style Key="TableRow" TargetType="DataGridRow"><Setter Property="Opacity" Value="0.75"/></Style>
+              </StackPanel.Resources>
+              <DataGrid ItemContainerStyle="{StaticResource TableRow}"/>
+              <ListView ItemContainerStyle="{StaticResource Row}">
+                <ListView.ItemContainerStyleSelector Path="Kind">
+                  <StyleCase Value="File" Style="{StaticResource Row}"/>
+                </ListView.ItemContainerStyleSelector>
+              </ListView>
+            </StackPanel></Window>
+            """);
+        const string gridStyles = """
+            <Window xmlns="urn:sunfleck:v1"><StackPanel>
+              <StackPanel.Resources>
+                <Style Key="ListOnly" TargetType="ListItem"/>
+                <Style Key="GridOnly" TargetType="DataGridRow"/>
+              </StackPanel.Resources>
+              <DataGrid ItemContainerStyle="{StaticResource
+            """;
+        string gridPrefix = gridStyles.TrimEnd() + " ";
+        var rowKeys = LanguageFeatures.Complete(catalog, new FleckDocument(gridPrefix), gridPrefix.Length)
+            .Select(entry => entry?["label"]?.GetValue<string>()).ToArray();
+        Check(rowKeys.Contains("GridOnly") && !rowKeys.Contains("ListOnly"), "DataGrid requires DataGridRow styles");
+        var styleIssues = LanguageFeatures.Diagnostics(catalog, styles);
+        Check(styleIssues.Count == 0, "Container style diagnostics: " + styleIssues.ToJsonString());
+        const string actionPrefix = "<ControlTemplate xmlns='urn:sunfleck:v1' Class='Example.Action' Namespace='urn:test' TargetType='Button'><Border Opacity='{TemplateBinding Is";
+        var actionStates = LanguageFeatures.Complete(catalog, new FleckDocument(actionPrefix), actionPrefix.Length)
+            .Select(entry => entry?["label"]?.GetValue<string>()).ToArray();
+        Check(actionStates.Contains("IsPressed") && actionStates.Contains("IsEnabled") && !actionStates.Contains("IsExpanded"),
+            "Native template completion follows the target control");
+        Check(actionStates.Contains("IsKeyboardFocusWithin") && !actionStates.Contains("IsChecked"),
+            "Only checkable controls expose IsChecked");
+        var cornerPrefix = actionPrefix.Replace("Opacity='{TemplateBinding Is", "CornerRadius='{TemplateBinding ");
+        var cornerSources = LanguageFeatures.Complete(catalog, new FleckDocument(cornerPrefix), cornerPrefix.Length)
+            .Select(entry => entry?["label"]?.GetValue<string>()).ToArray();
+        Check(cornerSources.Contains("CornerRadius") && !cornerSources.Contains("Padding") && !cornerSources.Contains("IsPressed"),
+            "CornerRadius accepts only a matching template property");
+        foreach (var target in new[] { "CheckBox", "RadioButton", "ToggleButton", "Switch", "ProgressBar" })
+        {
+            var prefix = actionPrefix.Replace("TargetType='Button'", $"TargetType='{target}'");
+            var completions = LanguageFeatures.Complete(catalog, new FleckDocument(prefix), prefix.Length)
+                .Select(entry => entry?["label"]?.GetValue<string>()).ToArray();
+            Check(completions.Contains("IsChecked") == (target != "ProgressBar") &&
+                  completions.Contains("IsPressed") == (target != "ProgressBar"), target + " state completions");
+        }
+        const string statePrefix = "<Window xmlns='urn:sunfleck:v1'><DataGrid><DataGrid.RowTemplate><Grid><Border Visibility='{TemplateBinding Is";
+        var states = LanguageFeatures.Complete(catalog, new FleckDocument(statePrefix), statePrefix.Length)
+            .Select(entry => entry?["label"]?.GetValue<string>()).ToArray();
+        Check(states.Contains("IsSelected") && states.Contains("IsMouseOver") && states.Contains("IsEditing") && states.Contains("IsKeyboardFocusWithin") && !states.Contains("IsExpanded"),
+            "Row state completion is incomplete");
+        var templateIssues = LanguageFeatures.Diagnostics(catalog, templates);
+        Check(templateIssues.Count == 1 && templateIssues[0]?["code"]?.GetValue<string>() == "model_uncertain" &&
+            templateIssues[0]?["severity"]?.GetValue<int>() == 3 && templateIssues[0]?["range"]?["start"]?["line"]?.GetValue<int>() == 18, "Template diagnostics: " + templateIssues.ToJsonString());
         {
             var contextCatalog = new LanguageCatalog();
             contextCatalog.SetDynamic(JsonNode.Parse("[{\"name\":\"PageModel\",\"properties\":[{\"path\":\"Selected\",\"type\":\"model\",\"writable\":false},{\"path\":\"Caption\",\"type\":\"integer\",\"writable\":false}]}]")!.AsArray());
             var scoped = new FleckDocument("<Window xmlns='urn:sunfleck:v1' Model='PageModel'><StackPanel DataContext='{Binding Selected}'><TextBlock Text='{Binding Caption}'/><TextBlock Text='{Binding ChildOnly}'/></StackPanel></Window>");
+            var content = new FleckDocument("""
+                <Window xmlns="urn:sunfleck:v1" Model="PageModel">
+                  <ContentControl Content="{Binding Selected}">
+                    <ContentControl.ContentTemplateSelector Path="Kind">
+                      <DataTemplate Key="File"><TextBlock Text="file"/></DataTemplate>
+                    </ContentControl.ContentTemplateSelector>
+                    <ContentControl.ContentTemplate>
+                      <DataTemplate><TextBlock Text="fallback"/></DataTemplate>
+                    </ContentControl.ContentTemplate>
+                  </ContentControl>
+                </Window>
+                """);
+            var contentIssues = LanguageFeatures.Diagnostics(contextCatalog, content);
+            Check(contentIssues.Count == 0, "Content diagnostics: " + contentIssues.ToJsonString());
             var issues = LanguageFeatures.Diagnostics(contextCatalog, scoped);
             Check(!issues.Any(d => d?["code"]?.GetValue<string>() is "path_missing" or "type_mismatch" or "unknown_attribute"),
                 "Nested contexts must not be validated against unrelated page model metadata");
@@ -26,7 +174,7 @@ internal static class ElementTypeTests
         }
         foreach (var newline in new[] { "\n", "\r\n" }) {
             string xml = "<UserControl xmlns='urn:sunfleck:v1' Class='Example.UserCard' Namespace='urn:tests'>" + newline +
-                "  <Card><!-- 中文😀 --><MissingBorder><StackPanel/></MissingBorder></Card>" + newline + "</UserControl>";
+                "  <Border><!-- 中文😀 --><MissingBorder><StackPanel/></MissingBorder></Border>" + newline + "</UserControl>";
             var unknownDocument = new FleckDocument(xml);
             var unknownErrors = LanguageFeatures.Diagnostics(catalog, unknownDocument);
             var unknown = unknownErrors.Single(d => d?["code"]?.GetValue<string>() == "unknown_element")!;
@@ -47,6 +195,16 @@ internal static class ElementTypeTests
         Check(typeof(StackPanel).BaseType == typeof(LayoutElement), "Layout parent");
         Check(typeof(TextBlock).GetField("PaddingProperty") is null, "Non-layout nodes do not acquire layout properties");
         var nativeSchema = JsonNode.Parse(App.GetFleckSchema())!;
+        Check((int)NodeKind.Button == 6 && (int)NodeKind.WrapPanel == 24 && (int)NodeKind.ToggleButton == 31,
+            "Removing controls preserves adjacent native identifiers");
+        var schemaText = nativeSchema.ToJsonString();
+        foreach (var (slot, name) in new[] { (5, "Card"), (23, "Overlay"), (29, "Badge"), (30, "IconButton") })
+        {
+            Check(!Enum.IsDefined(typeof(NodeKind), slot), name + " slot stays vacant");
+            Check(typeof(Border).Assembly.GetType("Sunfleck.Elements." + name) is null &&
+                  !schemaText.Contains("\"" + name + "\"", StringComparison.Ordinal),
+                name + " is absent from the managed SDK and native schema");
+        }
         var lines = File.ReadAllLines(BuiltInElementTypes.SourceFile);
         Check(BuiltInElementTypes.All.Count == nativeSchema["elements"]!.AsArray().Count + nativeSchema["documents"]!.AsArray().Count + nativeSchema["templateElements"]!["elements"]!.AsArray().Count, "Every native tag has a code type");
         foreach (var type in BuiltInElementTypes.All) {
@@ -74,6 +232,14 @@ internal static class ElementTypeTests
         Check(keyLocation?["range"]?["start"]?["character"]?.GetValue<int>() == styledXml.IndexOf("card'", StringComparison.Ordinal), "StaticResource definition");
         Check(LanguageFeatures.Complete(catalog, styledDocument, reference + 1).Any(item => item?["label"]?.GetValue<string>() == "card"), "Style key completion");
         using (var styledApp = new App(Renderer.Software, headless: true)) {
+            var notes = new Sunfleck.Elements.TextBox(styledApp);
+            Check(!notes.AcceptsReturn, "TextBox starts in single-line mode");
+            notes.PlaceholderText = "搜索文件";
+            notes.IsClearButtonEnabled = true;
+            Check(notes.PlaceholderText == "搜索文件" && notes.IsClearButtonEnabled && notes.Text == "", "TextBox search options");
+            notes.AcceptsReturn = true;
+            notes.Text = "first\nsecond";
+            Check(notes.AcceptsReturn && notes.Text == "first\nsecond", "Multiline TextBox round trip");
             styledApp.LoadFleck(styledXml);
             var card = styledApp.FindFleckNode("card");
             styledApp.SetThemeResource("Fade", .25);
@@ -95,11 +261,11 @@ internal static class ElementTypeTests
         }
         var removedWidth = new FleckDocument("<Window xmlns='urn:sunfleck:v1'><Border PreferredWidth='100'/></Window>");
         Check(LanguageFeatures.Diagnostics(catalog, removedWidth).Any(), "Removed PreferredWidth produces an editor diagnostic");
-        foreach (var metric in new[] { "Spacing='0.125' Padding='1.75'", "Spacing='Theme' Padding='0'" }) {
+        foreach (var metric in new[] { "Spacing='0.125' Padding='1.75'", "Spacing='Theme' Padding='0'", "Padding='64.5'", "Padding='10000000'" }) {
             var page = new FleckDocument("<Window xmlns='urn:sunfleck:v1'><StackPanel " + metric + "/></Window>");
             Check(!LanguageFeatures.Diagnostics(catalog, page).Any(), "Editor accepts fractional metrics and Theme");
         }
-        foreach (var metric in new[] { "Spacing='-0.5'", "Spacing='-1'", "Padding='Infinity'", "Padding='NaN'", "Padding='64.5'" }) {
+        foreach (var metric in new[] { "Spacing='-0.5'", "Spacing='-1'", "Padding='Infinity'", "Padding='NaN'", "Padding='10000000.5'" }) {
             var page = new FleckDocument("<Window xmlns='urn:sunfleck:v1'><StackPanel " + metric + "/></Window>");
             Check(LanguageFeatures.Diagnostics(catalog, page).Any(d => d?["code"]?.GetValue<string>() == "invalid_property_value"), "Editor rejects invalid metrics");
         }

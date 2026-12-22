@@ -172,6 +172,17 @@ internal static class DevelopmentLanguageTests
         foreach (var metric in catalog.Schema["themeResources"]!["metrics"]!.AsArray())
         {
             string name = metric!["name"]!.GetValue<string>();
+            if (metric["values"] is JsonArray choices)
+            {
+                foreach (var choice in choices)
+                {
+                    string xml = $"<Theme><Resource Key='{name}' Value='{choice!.GetValue<string>()}'/></Theme>";
+                    Check(Sunfleck.App.ValidateFleck(xml) is null, $"Invalid exported resource choice for {name}.");
+                }
+                Check(Sunfleck.App.ValidateFleck($"<Theme><Resource Key='{name}' Value='UnknownMode'/></Theme>") is not null,
+                    $"Parser accepted an unknown mode for {name}.");
+                continue;
+            }
             int minimum = metric["minimum"]!.GetValue<int>(), maximum = metric["maximum"]!.GetValue<int>();
             string Theme(int value) => $"<Theme><Resource Key='{name}' Value='{value}'/></Theme>";
             Check(Sunfleck.App.ValidateFleck(Theme(minimum)) is null && Sunfleck.App.ValidateFleck(Theme(maximum)) is null,

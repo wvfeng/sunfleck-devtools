@@ -2,7 +2,7 @@
   "name": "sunfleck",
   "displayName": "Sunfleck Fleck",
   "description": "Fleck language service for Sunfleck C, C++ and C# applications.",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "publisher": "sunfleck",
   "license": "MIT",
   "engines": {

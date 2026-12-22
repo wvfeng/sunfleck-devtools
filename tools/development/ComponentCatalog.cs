@@ -11,6 +11,10 @@ internal sealed partial class LanguageCatalog
     private List<string> componentManifests = [];
     internal (string Uri, FleckDocument Document)? DictionarySource(string? owner, string source)
     {
+        if (Schema["standardDictionaries"]?[source] is JsonValue embedded)
+        {
+            return (source, new FleckDocument(embedded.GetValue<string>()));
+        }
         if (!Uri.TryCreate(owner,UriKind.Absolute,out var parent) || !Uri.TryCreate(parent,source,out var child) ||
             !child.IsFile || RuntimeModels.SourcePath(child.AbsoluteUri) is not { } path ||
             !componentSources.TryGetValue(path.Replace('\\','/'),out var text))
@@ -261,6 +265,21 @@ internal sealed partial class LanguageCatalog
             return null;
         }
         for (var root = tag; root is not null; root = root.Parent) {
+            if (root.Name is "DataGrid.RowTemplate" or "DataTemplate" or "HierarchicalDataTemplate")
+            {
+                var sources = new JsonArray();
+                foreach (var state in Schema["itemTemplateStates"]?.AsArray() ?? new JsonArray())
+                {
+                    var field = state!.GetValue<string>();
+                    if ((field == "IsExpanded" && root.Name == "DataGrid.RowTemplate") ||
+                        (field == "IsEditing" && root.Name == "HierarchicalDataTemplate"))
+                    {
+                        continue;
+                    }
+                    sources.Add(new JsonObject { ["name"] = field, ["type"] = "bool", ["templateState"] = true });
+                }
+                return new JsonObject { ["attributes"] = sources };
+            }
             if (root.Name == "ControlTemplate" && root.Find("TargetType") is { } target) {
                 if (ComponentElement(root, target.Value) is { } declared)
                 {
@@ -277,9 +296,21 @@ internal sealed partial class LanguageCatalog
                 }
 
                 var sources = new JsonArray();
+                foreach (var state in builtin["templateStates"]?.AsArray() ?? new JsonArray())
+                {
+                    sources.Add(new JsonObject { ["name"] = state!.GetValue<string>(), ["type"] = "bool", ["templateState"] = true });
+                }
                 foreach (var property in builtin["attributes"]!.AsArray())
                 {
-                    if (property?["templateBindingSource"]?.GetValue<bool>() == true)
+                    if (property?["name"]?.GetValue<string>() is string propertyName &&
+                        builtin["templateProperties"] is JsonArray properties &&
+                        properties.Any(item => item?.GetValue<string>() == propertyName))
+                    {
+                        var source = property.DeepClone();
+                        source["sameNameOnly"] = true;
+                        sources.Add(source);
+                    }
+                    else if (property?["templateBindingSource"]?.GetValue<bool>() == true)
                     {
                         sources.Add(property.DeepClone());
                     }

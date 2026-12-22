@@ -45,12 +45,23 @@ internal sealed partial class LanguageCatalog
     internal IEnumerable<JsonObject> TriggerSources(FleckDocument.Tag tag) {
         for (var owner = tag.Parent; owner is not null; owner = owner.Parent) {
             if (owner.Name == "Style" && owner.Find("TargetType") is { } type &&
-                elements.TryGetValue(type.Value, out var element))
+                elements.TryGetValue(type.Value == "DataGridRow" ? "ListItem" : type.Value, out var element))
             {
                 return element["attributes"]!.AsArray().OfType<JsonObject>().Where(p => p["triggerSource"]?.GetValue<bool>() == true);
             }
         }
         return [];
+    }
+
+    private IEnumerable<string> PropertyElements(string owner)
+    {
+        if (elements.TryGetValue(owner, out var element) && element["propertyElements"] is JsonArray properties)
+        {
+            foreach (var property in properties.OfType<JsonObject>())
+            {
+                yield return owner + "." + property["name"]!.GetValue<string>();
+            }
+        }
     }
 
     internal JsonObject? Element(FleckDocument document, FleckDocument.Tag tag)
@@ -90,7 +101,21 @@ internal sealed partial class LanguageCatalog
         }
         if (tag.Parent is { } container && Schema["itemObjects"] is JsonObject itemObjects)
         {
-            if (name == "Binding" && container.Name == "MultiBinding" ||
+            if (name.StartsWith(container.Name + ".", StringComparison.Ordinal) && PropertyElements(container.Name).Contains(name))
+            {
+                if (name.EndsWith(".ItemContainerStyleSelector", StringComparison.Ordinal))
+                {
+                    return itemObjects["ItemContainerStyleSelector"]?.AsObject();
+                }
+                if (name.EndsWith("TemplateSelector", StringComparison.Ordinal))
+                {
+                    return itemObjects["ItemTemplateSelector"]?.AsObject();
+                }
+                return new JsonObject { ["name"] = name };
+            }
+            if (name == "StyleCase" && container.Name.EndsWith(".ItemContainerStyleSelector", StringComparison.Ordinal) ||
+                name == "UniformGrid" && container.Name == "ListView.ItemsPanel" ||
+                name == "Binding" && container.Name == "MultiBinding" ||
                 name == "MultiBinding" && container.Name.Contains('.'))
             {
                 return itemObjects[name]?.AsObject();
@@ -102,23 +127,35 @@ internal sealed partial class LanguageCatalog
                 return new JsonObject { ["name"] = name };
             }
 
-            if (name == "DataGrid.Columns" && container.Name == "DataGrid")
+            if (name is "DataGridTemplateColumn.CellTemplateSelector" or "DataGridTemplateColumn.CellEditingTemplateSelector" && container.Name == "DataGridTemplateColumn")
+            {
+                return itemObjects["ItemTemplateSelector"]?.AsObject() ?? new JsonObject { ["name"] = name };
+            }
+            if (name == "ItemsPresenter" && IsItemsTemplate(container) ||
+                name == "DataGridCellsPresenter" && container.Name == "Grid" && container.Parent?.Name == "DataGrid.RowTemplate" ||
+                name == "DataTemplate" && (container.Name.EndsWith(".Resources", StringComparison.Ordinal) ||
+                    container.Name is "ResourceDictionary" or "DataGridTemplateColumn.CellTemplate" or "DataGridTemplateColumn.CellTemplateSelector"
+                        or "DataGridTemplateColumn.CellEditingTemplate" or "DataGridTemplateColumn.CellEditingTemplateSelector"))
+            {
+                return itemObjects[name]?.AsObject();
+            }
+            if (name is "DataGridTemplateColumn.CellTemplate" or "DataGridTemplateColumn.CellEditingTemplate" && container.Name == "DataGridTemplateColumn")
             {
                 return new JsonObject { ["name"] = name };
             }
 
-            if (name == "DataGridTextColumn" && container.Name == "DataGrid.Columns" ||
+            if (name is "DataGridTextColumn" or "DataGridTemplateColumn" && container.Name == "DataGrid.Columns" ||
                 name == "HierarchicalDataTemplate" && container.Name == "TreeView.ItemTemplate" ||
-                name == "DataTemplate" && container.Name.EndsWith(".ItemTemplateSelector",StringComparison.Ordinal))
+                name == "DataTemplate" && (container.Name is "ComboBox.SelectionBoxItemTemplate" or "ComboBox.SelectionBoxItemTemplateSelector" ||
+                    container.Name.EndsWith(".ItemTemplateSelector",StringComparison.Ordinal) ||
+                    container.Name.EndsWith(".ContentTemplateSelector",StringComparison.Ordinal) ||
+                    container.Name.EndsWith(".ContentTemplate",StringComparison.Ordinal)))
             {
                 return itemObjects[name]?.AsObject();
             }
         }
-        if (tag.Parent is { } itemOwner &&
-            (name == itemOwner.Name + ".ItemTemplate" && itemOwner.Name is "ListView" or "ComboBox" or "ItemsControl" or "TreeView" or "DataGrid" ||
-             name == itemOwner.Name + ".ItemTemplateSelector" && itemOwner.Name is "ListView" or "ItemsControl" ||
-             name == "DataTemplate" && itemOwner.Name.EndsWith(".ItemTemplateSelector",StringComparison.Ordinal) ||
-             name is "DataTemplate" or "HierarchicalDataTemplate" && itemOwner.Name.EndsWith(".ItemTemplate",StringComparison.Ordinal)))
+        if (tag.Parent is { } itemOwner && name is "DataTemplate" or "HierarchicalDataTemplate" &&
+            itemOwner.Name.EndsWith(".ItemTemplate",StringComparison.Ordinal))
         {
             return new JsonObject { ["name"] = name };
         }
@@ -219,6 +256,25 @@ internal sealed partial class LanguageCatalog
         };
     }
 
+    private static bool IsItemsTemplate(FleckDocument.Tag? tag)
+    {
+        for (var current = tag; current is not null; current = current.Parent)
+        {
+            if (current.Name is "DataTemplate" or "HierarchicalDataTemplate")
+            {
+                return false;
+            }
+            if (current.Name == "ControlTemplate" && current.Find("TargetType") is { } target)
+            {
+                var colon = target.Value.IndexOf(':');
+                var prefix = colon < 0 ? "" : target.Value[..colon];
+                return target.Value[(colon + 1)..] == "ItemsControl" &&
+                       Namespaces(current).TryGetValue(prefix, out var ns) && ns == "urn:sunfleck:v1";
+            }
+        }
+        return false;
+    }
+
     internal IEnumerable<string> Children(FleckDocument document, FleckDocument.Tag? parent)
     {
         if (parent is null)
@@ -227,7 +283,25 @@ internal sealed partial class LanguageCatalog
         }
         if (parent.Name == "DataGrid.Columns")
         {
-            return ["DataGridTextColumn"];
+            return ["DataGridTextColumn", "DataGridTemplateColumn"];
+        }
+        if (parent.Name == "DataGridTemplateColumn")
+        {
+            return ["DataGridTemplateColumn.CellTemplate", "DataGridTemplateColumn.CellTemplateSelector",
+                    "DataGridTemplateColumn.CellEditingTemplate", "DataGridTemplateColumn.CellEditingTemplateSelector"];
+        }
+        if (parent.Name is "DataGridTemplateColumn.CellTemplate" or "DataGridTemplateColumn.CellTemplateSelector"
+            or "DataGridTemplateColumn.CellEditingTemplate" or "DataGridTemplateColumn.CellEditingTemplateSelector")
+        {
+            return ["DataTemplate"];
+        }
+        if (parent.Name == "DataGrid.RowTemplate")
+        {
+            return ["Grid"];
+        }
+        if (parent.Name == "Grid" && parent.Parent?.Name == "DataGrid.RowTemplate")
+        {
+            return elements.Keys.Append("DataGridCellsPresenter");
         }
 
         if (parent.Name == "MultiBinding")
@@ -242,12 +316,27 @@ internal sealed partial class LanguageCatalog
             return ["MultiBinding"];
         }
 
+        if (parent.Name.EndsWith(".ItemContainerStyleSelector", StringComparison.Ordinal))
+        {
+            return ["StyleCase"];
+        }
+        if (parent.Name == "ItemsControl.ItemsPanel")
+        {
+            return ["StackPanel", "WrapPanel"];
+        }
+        if (parent.Name == "ListView.ItemsPanel")
+        {
+            return ["StackPanel", "UniformGrid"];
+        }
         if (parent.Name == "TreeView.ItemTemplate")
         {
-            return ["HierarchicalDataTemplate"];
+            return ["HierarchicalDataTemplate", "DataTemplate"];
         }
 
-        if (parent.Name.EndsWith(".ItemTemplateSelector",StringComparison.Ordinal))
+        if (parent.Name is "ComboBox.SelectionBoxItemTemplate" or "ComboBox.SelectionBoxItemTemplateSelector" ||
+            parent.Name.EndsWith(".ItemTemplateSelector",StringComparison.Ordinal) ||
+            parent.Name.EndsWith(".ContentTemplateSelector",StringComparison.Ordinal) ||
+            parent.Name.EndsWith(".ContentTemplate",StringComparison.Ordinal))
         {
             return ["DataTemplate"];
         }
@@ -257,19 +346,16 @@ internal sealed partial class LanguageCatalog
             return ["DataTemplate"];
         }
 
-        if (parent.Name == "HierarchicalDataTemplate")
-        {
-            return ["TextBlock"];
-        }
-
-        if (parent.Name == "DataTemplate")
+        if (parent.Name is "DataTemplate" or "HierarchicalDataTemplate")
         {
             return elements.Keys.Concat(ComponentNames(parent));
         }
 
         if (parent.Name is "Window" or "UserControl" or "ControlTemplate")
         {
-            return elements.Keys.Where(name => name is not ("DockSplit" or "DockGroup" or "DockDocument" or "DockTool")).Concat(ComponentNames(parent)).Append(parent.Name + ".Resources");
+            var roots = elements.Keys.Where(name => name is not ("DockSplit" or "DockGroup" or "DockDocument" or "DockTool"))
+                .Concat(ComponentNames(parent)).Append(parent.Name + ".Resources");
+            return IsItemsTemplate(parent) ? roots.Append("ItemsPresenter") : roots;
         }
         if (IsTransformContainer(parent) && Schema["transformObjects"] is JsonObject transforms)
         {
@@ -277,12 +363,12 @@ internal sealed partial class LanguageCatalog
         }
         if (parent.Name.EndsWith(".Resources", StringComparison.Ordinal))
         {
-            return ["Style", "Resource", "ResourceDictionary"];
+            return ["Style", "Resource", "ResourceDictionary", "DataTemplate"];
         }
 
         if (parent.Name == "ResourceDictionary")
         {
-            return ["ResourceDictionary.MergedDictionaries", "Style", "Resource"];
+            return ["ResourceDictionary.MergedDictionaries", "Style", "Resource", "DataTemplate"];
         }
 
         if (parent.Name == "ResourceDictionary.MergedDictionaries")
@@ -320,20 +406,11 @@ internal sealed partial class LanguageCatalog
         if (drawing.Length > 0) { return drawing; }
         var children = Element(document, parent)?["children"]?.AsArray().Select(node => node!.GetValue<string>()).ToArray() ?? [];
         IEnumerable<string> result = children;
-        if (parent.Name is "ListView" or "ComboBox" or "ItemsControl" or "TreeView" or "DataGrid")
+        if (children.Contains("ItemsControl") && IsItemsTemplate(parent))
         {
-            result = result.Append(parent.Name + ".ItemTemplate");
+            result = result.Append("ItemsPresenter");
         }
-
-        if (parent.Name == "DataGrid")
-        {
-            result = result.Append("DataGrid.Columns");
-        }
-
-        if (parent.Name is "ListView" or "ItemsControl")
-        {
-            result = result.Append(parent.Name + ".ItemTemplateSelector");
-        }
+        result = result.Concat(PropertyElements(parent.Name));
 
         if (children.Length > 0 && !document.Theme) { result = result.Concat(ComponentNames(parent)); }
         if (!document.Theme && Attribute(document, parent, "RenderTransform") is not null)

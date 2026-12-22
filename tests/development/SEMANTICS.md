@@ -26,7 +26,7 @@ $env:SUNFLECK_TEST_CLANG='C:/Program Files/LLVM/bin/libclang.dll'
 node tests/development/lsp-smoke.js $server
 Remove-Item Env:SUNFLECK_TEST_CLANG
 $env:SUNFLECK_EXPECT_CLANG='C:/Program Files/LLVM/bin/libclang.dll'
-$vsix = 'out/1.0.4/Sunfleck-VSCode-win-x64.vsix'
+$vsix = 'out/1.1.0/Sunfleck-VSCode-win-x64.vsix'
 ./tests/development/vscode-symbols.ps1 -MultiProject -Extension $vsix
 ./tests/development/vscode-symbols.ps1 -Installed -Workspace ../../WslcDesktop/WslcDesktop.code-workspace -Extension $vsix
 ./tests/development/vscode-symbols.ps1 -Installed -Nested -Extension $vsix

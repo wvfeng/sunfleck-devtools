@@ -113,7 +113,7 @@ report=['# Built-in runtime property audit','',f'{len(rows)} tags; {defaults} de
  '- visual_layout: requested/actual dimensions, Min/Max, margins, alignment, DPI, negative margins, Dock order, TextBlock content measurement, Width/Auto restoration, and content changes.',
  '- property_bindings / components: command execution, enabled state, scalar binding and template behavior.',
  '- Weight acts in Grid/Flex. Dock acts in DockPanel (last child fills). Explicit Width fixes the track; Auto tracks use Weight and Flex grows from MinWidth.',
- '- Auto can stretch in the parent slot. Spacing is container-specific; Overlay does not create gaps. Dock structural nodes are controlled by the Dock workspace.',
+ '- Auto can stretch in the parent slot. Spacing is container-specific. Grid children in the same cell overlap. Dock structural nodes are controlled by the Dock workspace.',
  '- Run/Span retain assigned property values but have no independent layout slot; paragraph ranges determine their geometry.',
  '- Image/Icon pixels and DocumentView document state are supplied through their dedicated APIs, not a Fleck Source attribute.','',
  '| Element | Defaults | Explicit values checked |','|---|---:|---|',*rows,'','## Failures','',*(errors or ['None.']),'']
