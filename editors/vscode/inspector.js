@@ -321,7 +321,7 @@ function registerInspector(context, debugRequest) {
             reading = true;
             try {
                 const browserState = endpoint ? await requestSnapshot(endpoint) : undefined;
-                const next = endpoint ? browserState?.snapshot : await debugRequest('sunfleck/debugSnapshot', { pipe, target, owner });
+                const next = endpoint ? browserState?.snapshot : await debugRequest('sunfleck/debugSnapshot', { pipe, target, owner, detailObject: view.selectedObject || '0' });
                 if (!next) {
                     throw new Error(endpoint ? waiting : tr('语言服务未连接', 'Language server is not connected'));
                 }
@@ -349,7 +349,8 @@ function registerInspector(context, debugRequest) {
                     ? tr('预览服务需要重启以启用拾取和高亮', 'Restart the preview server to enable picking and highlighting')
                     : Date.now() - next.timestamp > (endpoint ? 5000 : 1500)
                         ? tr('快照未更新', 'Snapshot idle') : tr('已连接', 'Connected');
-                if (pageChanged || snapshot?.timestamp !== next.timestamp || status !== caption) {
+                if (pageChanged || snapshot?.timestamp !== next.timestamp || status !== caption ||
+                    (view.selectedObject && snapshot?.nodes.find(node => node.id === view.selectedObject)?.summary)) {
                     const ids = new Map(next.nodes.map(node => [`${node.window}:${node.id}`, node]));
                     const groups = new Map();
                     for (const node of next.nodes) {

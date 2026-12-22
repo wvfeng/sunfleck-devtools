@@ -7,7 +7,7 @@ using Sunfleck.Development;
 internal static class DebugInspectorTests
 {
     [DllImport("sunfleck_native", EntryPoint = "ui_app_enable_debug_server", CallingConvention = CallingConvention.Cdecl)]
-    private static extern Result EnableNativeServer(nint app, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    internal static extern Result EnableNativeServer(nint app, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
 
     private static string EncodedDrive(string uri) => uri[..8] + uri[8..].Replace(":/", "%3A/", StringComparison.Ordinal);
 

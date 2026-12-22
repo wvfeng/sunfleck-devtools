@@ -21,7 +21,10 @@ function createInspectorTree(context, provider, hover) {
                     description: String(item.description || ''), expandable: !!item.collapsibleState,
                     object: item.node?.id, actionable: !!item.command, node: item.node,
                     locatable: !!item.node?.source?.uri && item.node.source.range?.line > 0 });
-                if (item.collapsibleState) await visit(item, id, depth + 1);
+                if (item.collapsibleState) {
+                    await visit(item, id, depth + 1);
+                    if (disposed || current !== revision) return;
+                }
             }
         }
         await visit(undefined, '', 0);
@@ -94,6 +97,7 @@ function createInspectorTree(context, provider, hover) {
     });
     const changes = provider.onDidChangeTreeData(() => void update());
     return {
+        get selectedObject() { return items.get(selected)?.node?.id; },
         get visible() { return !!view?.visible; },
         set title(value) { title = value; if (view) view.title = value; if (propertiesView) propertiesView.title = tr('Sunfleck 元素属性', 'Sunfleck Properties'); },
         reset() { selected = undefined; items.clear(); ++revision; },

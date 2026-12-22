@@ -288,6 +288,13 @@ async function run() {
         await until(() => vscode.commands.executeCommand('vscode.executeCompletionItemProvider', document.uri, document.positionAt(pointerPrefix.length)),
             items => items?.items.some(item => (item.label.label ?? item.label) === 'PointerBinding'), 'PointerBinding completion missing');
         result.passed.push('pointer-binding-completion');
+        for (const editorKind of ['TextBox', 'PasswordBox']) {
+            const prefix = "<Window xmlns='urn:sunfleck:v1'><" + editorKind + " Temp";
+            await replace(prefix);
+            await until(() => vscode.commands.executeCommand('vscode.executeCompletionItemProvider', document.uri, document.positionAt(prefix.length)),
+                items => items?.items.some(item => (item.label.label ?? item.label) === 'Template'), editorKind + ' Template completion missing');
+            result.passed.push(editorKind + '-template-completion');
+        }
         const linkPrefix = "<Window xmlns='urn:sunfleck:v1'><Hyperlink Temp";
         await replace(linkPrefix);
         await until(() => vscode.commands.executeCommand('vscode.executeCompletionItemProvider', document.uri, document.positionAt(linkPrefix.length)),

@@ -56,7 +56,9 @@ module.exports = async function components({ root, output, result, extension, un
         return;
     }
     // The exact multi-language sample reported by the user, using CMake exports.
-    const sample = path.join(root, 'tests/fixtures/reusable/main.fleck');
+    const sample = [root, path.resolve(root, '../core')]
+        .map(base => path.join(base, 'tests/fixtures/reusable/main.fleck')).find(file => fs.existsSync(file));
+    assert.ok(sample, 'Build the Core reusable fixture before running the component definition suite');
     await verify(sample, 'Value=', 'controls.h', 'example_rating_value');
     await verify(sample, 'controls:Rating', 'controls.h', 'class Rating');
     await verify(sample, 'controls:UserCard', 'controls.h', 'class UserCard');

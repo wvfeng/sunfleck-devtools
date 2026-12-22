@@ -65,6 +65,10 @@ internal sealed class DebugInspector
         {
             request["session"] = session.DeepClone();
         }
+        if (method == "snapshot" && parameters["detailObject"] is { } detail)
+        {
+            request["detailObject"] = detail.DeepClone();
+        }
         if (method == "request")
         {
             request["request"] = parameters["method"]?.GetValue<string>() ?? throw new ArgumentException("Debug request method is required.");

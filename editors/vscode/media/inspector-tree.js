@@ -11,19 +11,38 @@ function hover(id) {
     hovered = id;
     vscode.postMessage(id ? { type: 'hover', id } : { type: 'leave' });
 }
-function visible(row) {
-    for (let parent = row.parent; parent; parent = byId.get(parent)?.parent) {
-        if (!expanded.has(parent)) return false;
+// The provider emits pre-order rows. Skip entire collapsed branches and keep
+// only the viewport plus a small margin in the DOM, even after "expand all".
+let visibleRows = [], rowHeight = 22, queued = false;
+function render(reveal) {
+    let hiddenBelow = Infinity;
+    visibleRows = rows.filter(row => {
+        if (row.depth > hiddenBelow) return false;
+        hiddenBelow = row.expandable && !expanded.has(row.id) ? row.depth : Infinity;
+        return true;
+    });
+    rowHeight = Math.max(22, Math.ceil(parseFloat(getComputedStyle(tree).fontSize) * 1.6));
+    tree.style.height = visibleRows.length * rowHeight + 'px';
+    if (reveal) {
+        const index = visibleRows.findIndex(row => row.id === reveal);
+        const top = tree.offsetTop + index * rowHeight;
+        if (index >= 0 && (top < window.scrollY || top + rowHeight > window.scrollY + innerHeight)) {
+            window.scrollTo(0, Math.max(0, top - innerHeight / 2));
+        }
     }
-    return true;
+    paintViewport();
+    vscode.setState({ expanded: [...expanded] });
 }
-function render() {
-    const present = new Set(rows.map(r => r.id));
+function paintViewport() {
+    const offset = Math.min(Math.max(0, scrollY - tree.offsetTop), Math.max(0, visibleRows.length * rowHeight - innerHeight));
+    const firstIndex = Math.max(0, Math.floor(offset / rowHeight) - 8);
+    const slice = visibleRows.slice(firstIndex, Math.ceil((offset + innerHeight) / rowHeight) + 8);
+    const present = new Set(slice.map(r => r.id));
     for (const [id, element] of elements) {
         if (!present.has(id)) { if (id === hovered) hover(''); element.remove(); elements.delete(id); }
     }
     let position = tree.firstElementChild;
-    for (const row of rows) {
+    for (const [index, row] of slice.entries()) {
         let element = elements.get(row.id);
         if (!element) {
             element = document.createElement('div');
@@ -36,7 +55,9 @@ function render() {
             locate.title = t('定位源码', 'Go to source'); locate.setAttribute('aria-label', locate.title);
             element.append(indent, arrow, label, detail, locate); elements.set(row.id, element);
         }
-        element.children[0].textContent = '\u00a0\u00a0'.repeat(row.depth);
+        element.style.top = (firstIndex + index) * rowHeight + 'px';
+        element.style.height = rowHeight + 'px';
+        element.children[0].style.width = Math.min(row.depth, 128) * 12 + 'px';
         element.children[2].textContent = row.label; element.children[3].textContent = row.description;
         element.children[4].hidden = !row.locatable;
         element.title = [row.label, row.description].filter(Boolean).join(' · ');
@@ -44,15 +65,18 @@ function render() {
         element.setAttribute('aria-selected', String(row.id === selected));
         if (row.expandable) element.setAttribute('aria-expanded', String(expanded.has(row.id)));
         else element.removeAttribute('aria-expanded');
-        element.hidden = !visible(row); element.tabIndex = row.id === focused ? 0 : -1;
-        if (element.hidden && row.id === hovered) hover('');
+        element.tabIndex = row.id === focused ? 0 : -1;
         if (element !== position) tree.insertBefore(element, position);
         position = element.nextElementSibling;
     }
-    const first = [...elements.values()].find(e => !e.hidden);
-    if (first && ![...elements.values()].some(e => e.tabIndex === 0 && !e.hidden)) first.tabIndex = 0;
-    vscode.setState({ expanded: [...expanded] });
+    if (tree.firstElementChild && !present.has(focused)) tree.firstElementChild.tabIndex = 0;
 }
+window.addEventListener('scroll', () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; paintViewport(); });
+}, { passive: true });
+window.addEventListener('resize', () => render());
 function toggle(row, open = !expanded.has(row.id)) {
     if (open) expanded.add(row.id); else expanded.delete(row.id);
     render();
@@ -65,7 +89,7 @@ window.addEventListener('blur', () => hover(''));
 document.addEventListener('visibilitychange', () => { if (document.hidden) hover(''); });
 tree.addEventListener('click', event => {
     const element = event.target.closest('.row'); if (!element) return;
-    const row = rows.find(r => r.id === element.dataset.id); if (!row) return;
+    const row = byId.get(element.dataset.id); if (!row) return;
     focused = selected = row.id; element.focus();
     if (event.target.classList.contains('arrow') && row.expandable) toggle(row);
     else if (event.target.closest('.locate')) vscode.postMessage({ type: 'locate', id: row.id });
@@ -76,29 +100,31 @@ tree.addEventListener('click', event => {
 });
 tree.addEventListener('keydown', event => {
     const element = event.target.closest('.row'); if (!element) return;
-    const row = rows.find(r => r.id === element.dataset.id);
-    const list = rows.filter(visible); let next;
+    const row = byId.get(element.dataset.id);
+    const list = visibleRows; let next;
     switch (event.key) {
         case 'ArrowDown': next = list[list.indexOf(row) + 1]; break;
         case 'ArrowUp': next = list[list.indexOf(row) - 1]; break;
         case 'Home': next = list[0]; break;
         case 'End': next = list.at(-1); break;
         case 'ArrowRight': if (row.expandable && !expanded.has(row.id)) toggle(row, true); else next = list[list.indexOf(row) + 1]; break;
-        case 'ArrowLeft': if (expanded.has(row.id)) toggle(row, false); else next = rows.find(r => r.id === row.parent); break;
+        case 'ArrowLeft': if (expanded.has(row.id)) toggle(row, false); else next = byId.get(row.parent); break;
         case 'Enter': case ' ': if (event.target.closest('.locate')) { vscode.postMessage({ type: 'locate', id: row.id }); } else if (row.object) { selected = row.id; vscode.postMessage({ type: 'select', id: row.id }); render(); } else if (row.actionable) vscode.postMessage({ type: 'activate', id: row.id }); else if (row.expandable) toggle(row); break;
         case 'Escape': hover(''); break;
         default: return;
     }
     event.preventDefault();
-    if (next) { focused = selected = next.id; if (next.object) vscode.postMessage({ type: 'select', id: next.id }); render(); elements.get(next.id)?.focus(); }
+    if (next) { focused = selected = next.id; if (next.object) vscode.postMessage({ type: 'select', id: next.id }); render(next.id); elements.get(next.id)?.focus(); }
 });
 window.addEventListener('message', event => {
     const message = event.data;
-    if (message.type === 'tree') { rows = message.rows; selected = message.selected || ''; byId = new Map(rows.map(r => [r.id, r])); render(); }
+    if (message.type === 'tree') { rows = message.rows; selected = message.selected || ''; byId = new Map(rows.map(r => [r.id, r]));
+        for (const id of expanded) { if (!byId.has(id)) expanded.delete(id); }
+        render(); }
     if (message.type === 'reveal') {
-        let row = rows.find(r => r.id === message.id); selected = message.id;
-        while (row?.parent) { expanded.add(row.parent); row = rows.find(r => r.id === row.parent); }
-        render(); elements.get(selected)?.scrollIntoView({ block: 'nearest' });
+        let row = byId.get(message.id); selected = message.id;
+        while (row?.parent) { expanded.add(row.parent); row = byId.get(row.parent); }
+        render(selected); elements.get(selected)?.scrollIntoView({ block: 'nearest' });
     }
 });
 // Renew only while the DOM still reports this row under the pointer. The app's

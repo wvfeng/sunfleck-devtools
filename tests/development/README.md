@@ -1,5 +1,22 @@
 # 开发工具测试入口
 
+## 大页面和截断回归
+
+使用相同版本的桌面 SDK 构建 `tests/csharp/Sunfleck.Tests.csproj`，保留输出目录内的语言服务与运行时。下面的命令在测试输出目录执行。
+
+```sh
+dotnet Sunfleck.Tests.dll --debug-inspector
+dotnet Sunfleck.Tests.dll --inspector-stress
+```
+
+前者验证慢读和重连。后者用 32 至 10,000 个带中文与表情字符的标签，通过真实管道及 LSP 进程检查消息分段、完整性、选中项属性和页面缩减。Windows 分别运行托管、原生传输，Ubuntu 运行托管传输。输出记录每帧字节数、端到端时间与最慢 Poll。为避免缩短响应而丢失信息，测试同时要求保留全部行，且大页面的对象树模式响应小于完整响应的三分之一。
+
+检查器请求 `sunfleck/debugSnapshot` 时可传入字符串 `detailObject`。未传时读取完整快照。传入 `"0"` 仅请求对象树，传入调试对象 ID 时附加该对象的详细属性。超过 256 个节点时，其余节点标有 `summary: true`。旧运行时可继续返回完整信息。
+
+在 DevTools 根目录执行 `node tests/development/inspector-tree.js` 和 `node tests/development/inspector-tree-stress.js`。后者需要 Edge 和 playwright-core，通过环境变量 SUNFLECK_BROWSER_TEST_MODULES 指定包含 node_modules 的目录。它验证大树滚动、键盘定位、重复刷新和 DOM 行数上限。
+
+## 其他测试入口
+
 所有命令从仓库根目录执行。依赖和基础构建见 [构建与测试](../../../core/docs/building.md)，当前验证范围见 [验证与复现](../../../core/docs/validation.md)。桌面运行时调试使用 Named Pipe，Web 检查器通过本机 HTTP 连接。测试结果和截图可单独保存。
 
 ## Web 检查器回归

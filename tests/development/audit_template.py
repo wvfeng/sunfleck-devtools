@@ -8,6 +8,8 @@ class Resource(c.Structure):
 
 def register_template(native, app, kind, diagnostic):
     presenter = 'ItemsPresenter' if kind == 'ItemsControl' else 'ContentPresenter'
+    if kind in ('TextBox', 'PasswordBox'):
+        presenter = 'Border'
     xml = (f'<ControlTemplate xmlns="urn:sunfleck:v1" Class="Audit.Face" '
            f'Namespace="urn:audit" TargetType="{kind}"><{presenter}/></ControlTemplate>').encode()
     entry = Resource(b'audit-face.fleck', xml, len(xml))
