@@ -1,12 +1,6 @@
 param([Parameter(Mandatory = $true)][string]$Run, [string]$ServerDirectory)
 $ErrorActionPreference = 'Stop'
-$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$serverRoot = if ($ServerDirectory) { [IO.Path]::GetFullPath($ServerDirectory) } else { Join-Path $root 'out/devtools/tools/development' }
-$runPath = [IO.Path]::GetFullPath($Run)
-$directory = Join-Path $runPath 'unicode'
-function Read-Evidence([string]$Name) { Get-Content -LiteralPath (Join-Path $directory $Name) -Raw | ConvertFrom-Json }
-function Check([bool]$Condition, [string]$Message) { if (!$Condition) { throw $Message } }
-function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
+. "$PSScriptRoot/vscode-audit-common.ps1" -Run $Run -SuiteName unicode -ServerDirectory $ServerDirectory
 function Local-Path([string]$Uri) {
     $value = ([Uri]$Uri).LocalPath
     if ($IsWindows -and $value -match '^/[A-Za-z]:[/\\]') { $value = $value.Substring(1) }
@@ -18,42 +12,14 @@ function Point($Actual, [int]$Line, [int]$Character) {
 function Span($Actual, [int]$Line, [int]$Start, [int]$Length) {
     (Point $Actual.start $Line $Start) -and (Point $Actual.end $Line ($Start + $Length))
 }
-$summary = Get-Content -LiteralPath (Join-Path $runPath 'summary.json') -Raw | ConvertFrom-Json
-$fixture = Read-Evidence 'fixture.json'
-$hostResult = Read-Evidence 'vscode-unicode-result.json'
-$matrix = Read-Evidence 'unicode-matrix.json'
-$protocol = @(Get-Content -LiteralPath (Join-Path $directory 'unicode-protocol.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
-Check ($summary.Suites.Count -eq 1 -and $summary.Suites[0].Suite -eq 'unicode' -and $summary.Suites[0].Passed -and
-    !$summary.Suites[0].TimedOut -and $summary.Suites[0].ExitCode -eq 0) 'Expected a passing standalone unicode suite.'
-Check ($hostResult.errors.Count -eq 0 -and $hostResult.passed.Count -eq 7 -and $hostResult.workspaceTrusted -and
-    $hostResult.extensionPath -eq $fixture.Installed) 'Host result or package identity differs.'
-Check ($matrix.clientInstances -eq 1 -and $matrix.servicePid -gt 0 -and
-    $matrix.clientModule -eq (Join-Path $fixture.Installed 'dist/language-client.js') -and
-    $matrix.source -eq $fixture.Source -and $matrix.fleck -eq $fixture.Fleck) 'Actual installed client/source identity differs.'
-Check ($protocol.Count -eq $matrix.protocolRecords -and @($protocol | Where-Object { $_.error -or $_.servicePid -ne $matrix.servicePid }).Count -eq 0) 'Protocol error or service PID changed.'
-$settings = Get-Content -LiteralPath (Join-Path $directory 'profile/User/settings.json') -Raw | ConvertFrom-Json
+Check ($matrix.source -eq $fixture.Source -and $matrix.fleck -eq $fixture.Fleck) 'Source identity differs.'
+foreach ($token in 'Caption', 'SyncCommand') {
+    Check ("$token-definition-provider-and-F12" -in $hostResult.passed) "Missing Unicode F12 check: $token"
+}
 Check (@($settings.'sunfleck.modelFiles').Count -eq 1 -and $settings.'sunfleck.modelFiles'[0] -eq $fixture.Metadata -and
     !$settings.'sunfleck.serverPath' -and $settings.'editor.wordBasedSuggestions' -eq 'off' -and
     $settings.'[fleck]'.'editor.autoIndent' -eq 'none' -and !$settings.'[fleck]'.'editor.formatOnSave' -and
     !$settings.'[fleck]'.'editor.formatOnType') 'Fixture isolation settings differ.'
-
-$packageHash = Hash $summary.Package
-Check ($packageHash -eq $summary.PackageSHA256) 'Package changed after acceptance.'
-$payload = @()
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive = [IO.Compression.ZipFile]::OpenRead($summary.Package)
-try {
-    foreach ($relative in @('dist/extension.js', 'dist/language-client.js', 'package.json', 'server/Sunfleck.Development.dll', 'server/Sunfleck.dll', 'server/sunfleck_native.dll')) {
-        $entry = $archive.GetEntry('extension/' + $relative)
-        Check ($null -ne $entry) "Missing package payload: $relative"
-        $stream = $entry.Open()
-        try { $zipHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
-        finally { $stream.Dispose() }
-        $source = if ($relative.StartsWith('server/')) { Join-Path $serverRoot $relative.Substring(7) } else { Join-Path $root ('editors/vscode/' + $relative) }
-        Check ($zipHash -eq (Hash (Join-Path $fixture.Installed $relative)) -and $zipHash -eq (Hash $source)) "Package/installed/current payload differs: $relative"
-        $payload += @{ File = $relative; SHA256 = $zipHash }
-    }
-} finally { $archive.Dispose() }
 
 $sourceLines = [IO.File]::ReadAllLines($fixture.Source)
 $metadata = Get-Content -LiteralPath $fixture.Metadata -Raw | ConvertFrom-Json
@@ -78,6 +44,7 @@ foreach ($ending in @('lf', 'crlf')) {
     $eol = if ($ending -eq 'lf') { "`n" } else { "`r`n" }
     foreach ($variant in @(@{ Name = 'ascii'; Prefix = 'prefix' }, @{ Name = 'cjk'; Prefix = '中文前缀' }, @{ Name = 'astral'; Prefix = '中文🌱前缀' })) {
         $name = $variant.Name + '-' + $ending
+        Check ("unicode-type-accept-definition-hover-diagnostics-save-$name" -in $hostResult.passed) "Missing host case: $name"
         $record = Read-Evidence "$name.json"
         $tag = '<!--' + $variant.Prefix + '-->'
         $lines = @("<Window xmlns='urn:sunfleck:v1' Model='UnicodeModel'>", '  <StackPanel>',
@@ -122,7 +89,7 @@ foreach ($ending in @('lf', 'crlf')) {
 }
 Check ($matrix.cases.Count -eq 6 -and [IO.File]::ReadAllText($fixture.Fleck) -ceq $committed) 'Matrix count or final saved document differs.'
 $report = [ordered]@{ Passed = $true; Run = $runPath; Editor = $hostResult.editor; PackageSHA256 = $packageHash;
-    Payload = $payload; ServerDirectory = $serverRoot; Cases = $accepted; ClientInstances = $matrix.clientInstances; ServicePid = $matrix.servicePid;
+    Payload = $payload; ServerDirectory = $ServerDirectory; Cases = $accepted; ClientInstances = $matrix.clientInstances; ServicePid = $matrix.servicePid;
     ProtocolRecords = $protocol.Count; Scope = 'Static metadata, actual VS Code type/suggestion commands, language APIs and full document sync; no runtime app, exporter, physical keyboard or IME acceptance.' }
 $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $runPath 'unicode-audit.json') -Encoding utf8
-Write-Output "Unicode audit passed: $($accepted.Count) cases, $($protocol.Count) protocol records, 7 package/installed/current payload checks."
+Write-Output "Unicode audit passed: $($accepted.Count) cases, $($protocol.Count) protocol records, $($payload.Count) package/installed payload checks."

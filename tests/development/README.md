@@ -103,17 +103,22 @@ Pipe 宿主默认加载扩展源码及 `out/windows-dev/service`，可用 `-Exte
 
 [vscode-acceptance.ps1](vscode-acceptance.ps1) 保留 `base`、`diagnostics`、`formatting`、`model-switch`、`multi-root`、`folder-task` 六个默认组，另提供 `editing`、`unicode`、`f12`、`components` 和各语言的 `demo-*` 可选组。诊断与对象树使用内存 Pipe 夹具，其余语言查询通过真实 VS Code API 进入随包服务。
 
-需要 Windows、PowerShell 7、Node、VS Code、.NET 和 [开发工具构建](../../../core/docs/building.md#开发工具构建) 生成的 C／C++／C# 元数据。包从当前源码正常构建；建议显式传入实际包路径：
+在 Windows 上使用 PowerShell 7、Node、VS Code 和 .NET。从 DevTools 根目录运行，按实际构建目录调整下面的路径。`base`、`model-switch`、`multi-root`、`f12` 使用 [开发工具构建](../../../core/docs/building.md#开发工具构建) 导出的 Counter 模型。`model-switch` 还会在切换模型配置后重启语言服务，检查定义位置、枚举补全和冲突诊断。
 
 ```powershell
-& ./tests/development/vscode-acceptance.ps1 -Package out/1.1.0/Sunfleck-VSCode-win-x64.vsix
-& ./tests/development/vscode-acceptance.ps1 -Package out/1.1.0/Sunfleck-VSCode-win-x64.vsix -Suite editing,unicode -TimeoutSeconds 240
-& ./tests/development/vscode-acceptance.ps1 -Package ../core/out/1.1.0/Sunfleck-VSCode-1.1.0-win-x64.vsix -BuildDirectory ../core/out/templates-v2 -CSharpModel ../core/out/check-110/counter/CounterFleck.fleckmodel.json -Suite f12,components,unicode -TimeoutSeconds 160
+$test = './tests/development/vscode-acceptance.ps1'
+$package = '../core/out/1.1.0/Sunfleck-VSCode-1.1.0-win-x64.vsix'
+$models = @{
+    BuildDirectory = '../core/out/templates-v2'
+    CSharpModel = '../core/out/check-110/counter/CounterFleck.fleckmodel.json'
+}
+& $test -Package $package @models
+& $test -Package $package @models -Suite f12,components,editing,unicode -TimeoutSeconds 240
 ```
 
-`f12` 使用 C、C++ 和 C# Counter 模型导出，验证同名路径、属性绑定、异步命令、内置标签和控件属性。`components` 覆盖带命名空间的自定义标签和属性。`unicode` 额外检查含中文、表情和字面 `%20` 的路径上，属性和存在模式诊断的同步命令仍可跳转。测试调用定义提供程序和 VS Code 的 `editor.action.revealDefinition`，核对实际活动文件、行列和声明内容。结果文件的 `definitions` 采用从 1 开始的行列号。按实际构建位置调整命令中的模型和包路径。
+`f12` 使用 C、C++ 和 C# Counter 模型导出，验证同名路径、属性绑定、异步命令、内置标签和控件属性。`components` 覆盖带命名空间的自定义标签和属性。`unicode` 额外检查含中文、表情和字面 `%20` 的路径上，属性和存在模式诊断的同步命令仍可跳转。测试调用定义提供程序和 VS Code 的 `editor.action.revealDefinition`，核对实际活动文件、行列和声明内容。结果文件的 `definitions` 采用从 1 开始的行列号。
 
-每组使用隔离 profile／extensions／shared-data，结果位于 `out/devtools/vscode-current/run-*`。合成数据验证编辑器行为，不能代替实际 App 验收。部分 editing／unicode 独立审计仍含历史包身份对照，使用前核对适用条件。
+每组使用隔离 profile／extensions／shared-data，结果位于 `out/devtools/vscode-current/run-*`。合成数据验证编辑器行为，不能代替实际 App 验收。`editing` 和 `unicode` 自动审计 VSIX、安装文件、协议记录及编辑结果。审计失败会写入 `summary.json` 并使该组失败。可用 `vscode-editing-audit.ps1 -Run <运行目录>` 或 `vscode-unicode-audit.ps1 -Run <运行目录>` 单独复查。添加 `-ServerDirectory <服务构建目录>` 时还会比对工作区扩展和服务产物。
 
 ## 桌面与滚动复验
 

@@ -1,65 +1,14 @@
-param([Parameter(Mandatory)][string]$Run, [string]$HostRun)
+param([Parameter(Mandatory)][string]$Run, [string]$HostRun, [string]$ServerDirectory)
 $ErrorActionPreference = 'Stop'
-$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$runPath = [IO.Path]::GetFullPath($Run)
-$directory = Join-Path $runPath 'editing'
-function Read-Evidence([string]$Name) { Get-Content -LiteralPath (Join-Path $directory $Name) -Raw | ConvertFrom-Json }
-function Check([bool]$Condition, [string]$Message) { if (!$Condition) { throw $Message } }
-function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
-function Entry-Hash($Entry) {
-    $stream = $Entry.Open()
-    try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
-    finally { $stream.Dispose() }
-}
+. "$PSScriptRoot/vscode-audit-common.ps1" -Run $Run -SuiteName editing -ServerDirectory $ServerDirectory
 function Offset([string]$Text, $Point) {
     $lines = $Text -split "`n"
     $value = 0
     for ($index = 0; $index -lt $Point.line; $index++) { $value += $lines[$index].Length + 1 }
     $value + $Point.character
 }
-$summary = Get-Content -LiteralPath (Join-Path $runPath 'summary.json') -Raw | ConvertFrom-Json
-$fixture = Read-Evidence 'fixture.json'
-$hostResult = Read-Evidence 'vscode-editing-result.json'
-$matrix = Read-Evidence 'editing-matrix.json'
-$protocol = @(Get-Content -LiteralPath (Join-Path $directory 'editing-protocol.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
 $actions = @(Get-Content -LiteralPath (Join-Path $directory 'editing-actions.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
-Check ($summary.Suites.Count -eq 1 -and $summary.Suites[0].Suite -eq 'editing' -and $summary.Suites[0].Passed -and
-    !$summary.Suites[0].TimedOut -and $summary.Suites[0].ExitCode -eq 0) 'Expected standalone passing editing suite.'
-Check ($hostResult.errors.Count -eq 0 -and $hostResult.passed.Count -eq 5 -and $hostResult.workspaceTrusted -and
-    $hostResult.extensionPath -eq $fixture.Installed) 'Host result or installed extension differs.'
-Check ($matrix.clientInstances -eq 1 -and $matrix.servicePid -gt 0 -and
-    $matrix.clientModule -eq (Join-Path $fixture.Installed 'dist/language-client.js')) 'Expected one actual installed client.'
-Check ($matrix.protocolRecords -eq $protocol.Count -and $matrix.actions -eq $actions.Count -and
-    @($protocol | Where-Object { $_.error -or $_.servicePid -ne $matrix.servicePid }).Count -eq 0) 'Protocol errors or service identity changed.'
-$packageHash = Hash $summary.Package
-Check ($packageHash -eq $summary.PackageSHA256) 'Candidate changed after acceptance.'
-$provenance = Get-Content -LiteralPath ($summary.Package + '.json') -Raw | ConvertFrom-Json
-Check ($provenance.PackageSHA256 -eq $packageHash -and (Hash $provenance.BasePackage) -eq $provenance.BaseSHA256) 'Candidate provenance differs.'
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive = [IO.Compression.ZipFile]::OpenRead($summary.Package)
-$baseline = [IO.Compression.ZipFile]::OpenRead($provenance.BasePackage)
-$payload = @(); $changed = @()
-try {
-    Check ($archive.Entries.Count -eq $baseline.Entries.Count) 'Candidate added or removed package entries.'
-    foreach ($entry in $archive.Entries) {
-        if ($entry.FullName.EndsWith('/')) { continue }
-        $previous = $baseline.GetEntry($entry.FullName)
-        Check ($null -ne $previous) "New package entry: $($entry.FullName)"
-        $hash = Entry-Hash $entry
-        if ($hash -ne (Entry-Hash $previous)) {
-            Check ($entry.FullName -in $provenance.Replacements.File) "Unrelated package payload changed: $($entry.FullName)"
-            $changed += $entry.FullName
-        }
-    }
-    foreach ($relative in @('dist/extension.js', 'dist/language-client.js', 'package.json', 'server/Sunfleck.Development.dll', 'server/Sunfleck.dll', 'server/sunfleck_native.dll')) {
-        $hash = Entry-Hash ($archive.GetEntry('extension/' + $relative))
-        $source = if ($relative.StartsWith('server/')) { Join-Path $provenance.ServerDirectory $relative.Substring(7) }
-            else { Join-Path $root ('editors/vscode/' + $relative) }
-        Check ($hash -eq (Hash (Join-Path $fixture.Installed $relative)) -and $hash -eq (Hash $source)) "Package/installed/current payload differs: $relative"
-        $payload += @{ File = $relative; SHA256 = $hash }
-    }
-} finally { $archive.Dispose(); $baseline.Dispose() }
-$settings = Get-Content -LiteralPath (Join-Path $directory 'profile/User/settings.json') -Raw | ConvertFrom-Json
+Check ($matrix.actions -eq $actions.Count) 'Editing action count differs.'
 Check (@($settings.'sunfleck.modelFiles').Count -eq 0 -and !$settings.'sunfleck.serverPath' -and
     $settings.'editor.wordBasedSuggestions' -eq 'off' -and $settings.'[fleck]'.'editor.formatOnType' -and
     !$settings.'[fleck]'.'editor.formatOnSave' -and $settings.'[fleck]'.'editor.semanticHighlighting.enabled') 'Fixture settings differ.'
@@ -68,6 +17,7 @@ foreach ($ending in @('lf', 'crlf')) {
     $eol = if ($ending -eq 'lf') { "`n" } else { "`r`n" }
     foreach ($documentRoot in @('Window', 'Theme')) {
         $name = $documentRoot.ToLowerInvariant() + '-' + $ending
+        Check ("incremental-completion-close-recovery-semantics-symbols-save-$name" -in $hostResult.passed) "Missing host case: $name"
         $record = Read-Evidence "$name.json"
         $lines = if ($documentRoot -eq 'Window') {
             @('<Window xmlns="urn:sunfleck:v1" Title="中文🌱" Width="640">', '<!--中文🌱-->', '<StackPanel>', '<Button IsEnabled="true"/>', '</StackPanel>', '</Window>')
@@ -150,22 +100,23 @@ foreach ($ending in @('lf', 'crlf')) {
 Check (($matrix.cases -join ',') -eq ($accepted -join ',')) 'Matrix differs.'
 $regression = @()
 if ($HostRun) {
-    $hostPath = [IO.Path]::GetFullPath($HostRun)
+    $hostPath = (Resolve-Path -LiteralPath $HostRun).Path
     $hostSummary = Get-Content -LiteralPath (Join-Path $hostPath 'summary.json') -Raw | ConvertFrom-Json
-    Check ($hostSummary.PackageSHA256 -eq $packageHash -and $hostSummary.Suites.Count -eq 6) 'Default regression package or suite count differs.'
-    foreach ($suite in $hostSummary.Suites) {
-        Check ($suite.Suite -in @('base', 'diagnostics', 'formatting', 'model-switch', 'multi-root', 'folder-task') -and
-            $suite.Passed -and !$suite.TimedOut -and $suite.ExitCode -eq 0 -and $suite.Result.errors.Count -eq 0 -and
-            $suite.Result.editor -eq $hostResult.editor -and $suite.Result.extensionPath -eq (Join-Path $hostPath ($suite.Suite + '/extensions/sunfleck.sunfleck-0.1.0'))) "Default regression failed or installed path differs: $($suite.Suite)"
+    Check ($hostSummary.PackageSHA256 -eq $packageHash) 'Default regression package differs.'
+    foreach ($name in 'base', 'diagnostics', 'formatting', 'model-switch', 'multi-root', 'folder-task') {
+        $matchesForSuite = @($hostSummary.Suites | Where-Object Suite -eq $name)
+        Check ($matchesForSuite.Count -eq 1) "Missing or duplicate regression suite: $name"
+        $suite = $matchesForSuite[0]
+        Check ($suite.Passed -and !$suite.TimedOut -and $suite.ExitCode -eq 0 -and $suite.Result.errors.Count -eq 0 -and
+            $suite.Result.editor -eq $hostResult.editor -and $suite.Result.extensionPath -eq (Join-Path $hostPath ($suite.Suite + '/extensions/' + $identity))) "Default regression failed or installed path differs: $($suite.Suite)"
         foreach ($file in $payload) {
-            Check ((Hash (Join-Path $suite.Result.extensionPath $file.File)) -eq $file.SHA256) "Default installed payload differs: $($suite.Suite)/$($file.File)"
+            Check ((Get-PayloadHash (Join-Path $suite.Result.extensionPath $file.File)) -eq $file.SHA256) "Default installed payload differs: $($suite.Suite)/$($file.File)"
         }
         $regression += @{ Suite = $suite.Suite; Installed = $suite.Result.extensionPath; PayloadChecks = $payload.Count; Passed = $true }
     }
-    Check (@($regression.Suite | Sort-Object -Unique).Count -eq 6) 'Duplicate default regression suites.'
 }
 [ordered]@{ Passed = $true; Run = $runPath; Editor = $hostResult.editor; PackageSHA256 = $packageHash;
-    BaseSHA256 = $provenance.BaseSHA256; ChangedPackageEntries = $changed; Payload = $payload; Cases = $accepted;
+    Payload = $payload; Cases = $accepted;
     Completions = $completionCount; AutoClosings = $closingCount; Actions = $actions.Count; ProtocolRecords = $protocol.Count;
     ClientInstances = $matrix.clientInstances; ServicePid = $matrix.servicePid;
     DefaultRegression = $regression;

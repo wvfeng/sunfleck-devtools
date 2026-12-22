@@ -11,16 +11,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 if (!$Package) { $version = (Get-Content (Join-Path $root 'editors/vscode/package.json') -Raw | ConvertFrom-Json).version; $Package = Join-Path $root "editors/vscode/sunfleck-$version.vsix" }
-$packagePath = [IO.Path]::GetFullPath($Package)
-$codePath = [IO.Path]::GetFullPath($Code)
+$packagePath = [IO.Path]::GetFullPath($Package, $PWD.Path)
+$codePath = [IO.Path]::GetFullPath($Code, $PWD.Path)
 if (!(Test-Path -LiteralPath $codePath -PathType Leaf)) { throw "VS Code host not found: $codePath" }
 if (!(Test-Path -LiteralPath $packagePath -PathType Leaf)) { throw "VSIX not found: $packagePath" }
 $nodePath = (Get-Command node -CommandType Application | Select-Object -First 1).Source
-$buildRoot = [IO.Path]::GetFullPath($BuildDirectory)
+$buildRoot = [IO.Path]::GetFullPath($BuildDirectory, $PWD.Path)
 if (!$CSharpModel) { $CSharpModel = Join-Path $buildRoot 'examples/simple/csharp/fleck/CounterFleck.fleckmodel.json' }
-$modelFiles = @((Join-Path $buildRoot 'c.fleckmodel.json'), (Join-Path $buildRoot 'cpp.fleckmodel.json'), [IO.Path]::GetFullPath($CSharpModel))
-# These suites use self-contained fixtures and need no external model exports.
-if (!($Suite | Where-Object { $_ -notin 'editing', 'unicode', 'diagnostics' })) { $modelFiles = @() }
+$modelFiles = @((Join-Path $buildRoot 'c.fleckmodel.json'), (Join-Path $buildRoot 'cpp.fleckmodel.json'), [IO.Path]::GetFullPath($CSharpModel, $PWD.Path))
+# Components and independent demos use their own projects, not the Counter exports.
+if (!($Suite | Where-Object { $_ -in 'base', 'model-switch', 'multi-root', 'f12' })) { $modelFiles = @() }
+if (@($Suite | Sort-Object -Unique).Count -ne $Suite.Count) { throw 'Duplicate suite names would overwrite evidence.' }
 foreach ($modelFile in $modelFiles) {
     if (!(Test-Path -LiteralPath $modelFile -PathType Leaf)) { throw "Build the development examples first; model metadata missing: $modelFile" }
 }
@@ -31,7 +32,12 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($packagePath)
 $manifestReader = [IO.StreamReader]::new($archive.GetEntry('extension/package.json').Open())
 try { $packageVersion = ($manifestReader.ReadToEnd() | ConvertFrom-Json).version } finally { $manifestReader.Dispose() }
+$packageHash = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash
 $results = @()
+function Save-SuiteSummary {
+    [ordered]@{ Package = $packagePath; PackageSHA256 = $packageHash; Suites = $results } |
+        ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $run 'summary.json') -Encoding utf8
+}
 try {
     foreach ($name in $Suite) {
         $directory = Join-Path $run $name
@@ -87,7 +93,7 @@ try {
             { $_ -in @('demo-c', 'demo-cpp', 'demo-csharp') } {
                 $start.Environment['SUNFLECK_TEST_DEMO'] = $name.Substring(5)
                 if (!$DemoRoot) { throw 'Specify -DemoRoot for the independently distributed demo projects.' }
-                $start.Environment['SUNFLECK_TEST_DEMO_ROOT'] = [IO.Path]::GetFullPath($DemoRoot)
+                $start.Environment['SUNFLECK_TEST_DEMO_ROOT'] = [IO.Path]::GetFullPath($DemoRoot, $PWD.Path)
                 $arguments += (Join-Path $DemoRoot $name.Substring(5))
             }
             'f12' {
@@ -207,10 +213,19 @@ try {
         $hostResult = if (Test-Path -LiteralPath $resultFile) { Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json } else { $null }
         $passed = !$timedOut -and $process.ExitCode -eq 0 -and $null -ne $hostResult -and $hostResult.errors.Count -eq 0
         if ($name -eq 'folder-task' -and !(Test-Path -LiteralPath (Join-Path $directory 'workspace/task-ran.txt'))) { $passed = $false }
-        $results += [ordered]@{ Suite = $name; Passed = $passed; TimedOut = $timedOut; ExitCode = $process.ExitCode; Result = $hostResult }
+        $entry = [ordered]@{ Suite = $name; Passed = $passed; TimedOut = $timedOut; ExitCode = $process.ExitCode; Result = $hostResult }
+        $results += $entry
         $process.Dispose()
-        [ordered]@{ Package = $packagePath; PackageSHA256 = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash; Suites = $results } |
-            ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $run 'summary.json') -Encoding utf8
+        Save-SuiteSummary
+        if ($passed -and $name -in 'editing', 'unicode') {
+            try { & "$PSScriptRoot/vscode-$name-audit.ps1" -Run $run }
+            catch {
+                $entry.Passed = $false
+                $entry.AuditError = $_.Exception.Message
+                Save-SuiteSummary
+                throw
+            }
+        }
         Write-Output "$name : passed=$passed timeout=$timedOut"
         if (!$passed) { throw "VS Code suite failed: $name. Evidence: $directory" }
     }

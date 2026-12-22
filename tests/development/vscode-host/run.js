@@ -169,6 +169,23 @@ async function run() {
                 await select([first]);
                 await until(diagnostics, items => items.length === 0, 'First configuration did not take effect');
                 result.passed.push('model-conflict-and-configuration-switch');
+                // Reopen the active document through the restarted server, without relying on a local demo project.
+                await vscode.commands.executeCommand('sunfleck.restartLanguageServer');
+                const text = "<Window xmlns='urn:sunfleck:v1' Model='CCounter' CornerMode='Adaptive'><TextBlock Text='{Binding Counter.Value}'/></Window>";
+                await replace(text);
+                const at = token => document.positionAt(text.indexOf(token) + 2);
+                await until(() => vscode.commands.executeCommand('vscode.executeCompletionItemProvider', document.uri, at('Adaptive')),
+                    list => list?.items.some(item => (item.label.label ?? item.label) === 'Adaptive'), 'Missing corner mode after restart');
+                const location = baseModel.models[0].properties[0].source;
+                const uri = location.uri.startsWith('file:') ? vscode.Uri.parse(location.uri) : vscode.Uri.file(location.uri);
+                await until(() => vscode.commands.executeCommand('vscode.executeDefinitionProvider', document.uri, at('Counter.Value')),
+                    items => items?.length === 1 && (items[0].targetUri || items[0].uri).toString() === uri.toString() &&
+                        (items[0].targetSelectionRange || items[0].range).start.line + 1 === location.line,
+                    'Restart did not preserve the selected model definition');
+                await select([first, second]);
+                await until(diagnostics, items => items.some(item => item.code === 'model_uncertain') &&
+                    !items.some(item => item.severity === vscode.DiagnosticSeverity.Error), 'Missing model conflict after restart');
+                result.passed.push('restart-definition-completion-and-diagnostics');
             } finally {
                 await select(undefined);
                 fs.rmSync(first, { force: true });
@@ -214,7 +231,7 @@ async function run() {
             await until(() => vscode.languages.getDiagnostics(document.uri),
                 values => values.filter(d => d.code === 'invalid_property_value').length >= 2, 'Missing local layout diagnostics');
             result.passed.push('layout-completion-definition-and-diagnostics');
-            const template = '<ControlTemplate xmlns="urn:sunfleck:v1"\n                 Class="Demo.Compact" Namespace="urn:demo">\n  <Card Padding="12">\n     <StackPanel Spacing="4">\n    <TextBlock Text="Value"/>\n  </StackPanel>\n  </Card>\n</ControlTemplate>';
+            const template = '<ControlTemplate xmlns="urn:sunfleck:v1"\n                 Class="Demo.Compact" Namespace="urn:demo">\n  <Border Padding="12">\n     <StackPanel Spacing="4">\n    <TextBlock Text="Value"/>\n  </StackPanel>\n  </Border>\n</ControlTemplate>';
             const expectedTemplate = template.replace('     <StackPanel', '    <StackPanel').replace('    <TextBlock', '      <TextBlock').replace('  </StackPanel>', '    </StackPanel>');
             await replace(template);
             assert.ok(await document.save());
@@ -344,17 +361,17 @@ async function run() {
         await until(() => vscode.languages.getDiagnostics(document.uri), items => items.some(d => d.severity === vscode.DiagnosticSeverity.Error),
             'Invalid rotation requires a diagnostic');
         result.passed.push('drawing-completion-definition-and-diagnostics');
-        const unknownTagXml = "<UserControl xmlns='urn:sunfleck:v1' Class='Example.UserCard' Namespace='urn:example'>\r\n  <Card><!-- 中文😀 --><MissingControl><StackPanel/></MissingControl></Card>\r\n</UserControl>";
+        const unknownTagXml = "<UserControl xmlns='urn:sunfleck:v1' Class='Example.UserCard' Namespace='urn:example'>\r\n  <Border><!-- 中文😀 --><MissingControl><StackPanel/></MissingControl></Border>\r\n</UserControl>";
         await replace(unknownTagXml);
         const unknownTagErrors = await until(() => vscode.languages.getDiagnostics(document.uri),
             items => items.some(item => item.code === 'unknown_element' && document.getText(item.range) === 'MissingControl'), 'Unknown tag range is incorrect');
         assert.ok(!unknownTagErrors.some(item => String(item.code).startsWith('fleck_') && item.range.start.line === 0), 'Unknown tag left a root squiggle');
+        assert.deepEqual(unknownTagErrors.filter(item => item.code === 'unknown_element').map(item => document.getText(item.range)), ['MissingControl']);
         result.passed.push('unknown-tag-exact-name-range');
         const partial = "<Window xmlns='urn:sunfleck:v1' Model='CCounter'><TextBlock Text='{Binding Counter.";
         await replace(partial);
-        const completions = await until(() => vscode.commands.executeCommand('vscode.executeCompletionItemProvider', document.uri, document.positionAt(partial.length)),
+        await until(() => vscode.commands.executeCommand('vscode.executeCompletionItemProvider', document.uri, document.positionAt(partial.length)),
             items => items?.items.some(item => (typeof item.label === 'string' ? item.label : item.label.label) === 'Counter.Value'), 'Binding completion failed');
-        assert.ok(completions.items.length > 0);
         result.passed.push('binding-completion', 'incomplete-syntax');
         for (const sample of [
             { model: 'CppCounter', binding: 'Counter.Value', prefix: 'Counter.', declaration: 'model.hpp' },
@@ -362,9 +379,8 @@ async function run() {
         ]) {
             const text = `<Window xmlns='urn:sunfleck:v1' Model='${sample.model}'><TextBlock Text='{Binding ${sample.binding}}'/></Window>`;
             await replace(text);
-            const locations = await until(() => vscode.commands.executeCommand('vscode.executeDefinitionProvider', document.uri, document.positionAt(text.lastIndexOf(sample.binding) + 1)),
+            await until(() => vscode.commands.executeCommand('vscode.executeDefinitionProvider', document.uri, document.positionAt(text.lastIndexOf(sample.binding) + 1)),
                 items => items?.some(item => (item.targetUri || item.uri).fsPath.endsWith(sample.declaration)), `${sample.model} definition failed`);
-            assert.ok(locations.length > 0);
             const invalid = text.replace(`{Binding ${sample.binding}}`, '{Binding Missing}');
             await replace(invalid);
             await until(() => vscode.languages.getDiagnostics(document.uri),
