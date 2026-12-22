@@ -34,7 +34,7 @@ async function run() {
         result.extensionPath = extension.extensionPath;
         result.passed.push('installed-package');
         assert.ok(!extension.extensionPath.includes(path.join(root, 'editors/vscode')), 'Expected installed package, not development source');
-        if (process.env.SUNFLECK_TEST_COMPONENTS === '1' || process.env.SUNFLECK_TEST_DEMO) {
+        if (process.env.SUNFLECK_TEST_F12 === '1' || process.env.SUNFLECK_TEST_COMPONENTS === '1' || process.env.SUNFLECK_TEST_DEMO) {
             await require('./components')({ root, output, result, extension, until });
             return;
         }
@@ -467,7 +467,8 @@ async function run() {
     } finally {
         await vscode.commands.executeCommand('sunfleck.closeSnapshot');
         for (const host of pipeHosts) { await host.close(); }
-        const resultFile = process.env.SUNFLECK_TEST_COMPONENTS === '1' || process.env.SUNFLECK_TEST_DEMO ? 'vscode-components-result.json' : editing ? 'vscode-editing-result.json' : unicode ? 'vscode-unicode-result.json' :
+        const resultFile = process.env.SUNFLECK_TEST_F12 === '1' ? 'vscode-f12-result.json' :
+            process.env.SUNFLECK_TEST_COMPONENTS === '1' || process.env.SUNFLECK_TEST_DEMO ? 'vscode-components-result.json' : editing ? 'vscode-editing-result.json' : unicode ? 'vscode-unicode-result.json' :
             process.env.SUNFLECK_TEST_DIAGNOSTICS === '1' ? 'vscode-diagnostics-result.json' :
             process.env.SUNFLECK_TEST_MULTI_ROOT === '1' ? 'vscode-multi-root-result.json' :
             process.env.SUNFLECK_TEST_MODEL_SWITCH === '1' ? 'vscode-model-switch-result.json' :

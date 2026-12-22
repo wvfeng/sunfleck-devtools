@@ -6,29 +6,49 @@ const path = require('node:path');
 
 module.exports = async function components({ root, output, result, extension, until }) {
     await extension.activate();
-    result.definitions = [];
-    async function verify(file, needle, expectedFile, expectedLine) {
-        const document = await vscode.workspace.openTextDocument(file);
-        const editor = await vscode.window.showTextDocument(document);
-        assert.equal(document.languageId, 'fleck');
-        assert.equal(vscode.workspace.getConfiguration('sunfleck', document.uri).get('serverPath', ''),
-            process.env.SUNFLECK_TEST_DEMO_ROOT ? '${workspaceFolder}/.tools/fleck/Sunfleck.Development.dll' : '');
-        const position = document.positionAt(document.getText().indexOf(needle) + 1);
-        assert.ok(document.getText().includes(needle), needle);
-        const definitions = await until(() => vscode.commands.executeCommand('vscode.executeDefinitionProvider', document.uri, position),
-            values => values?.length > 0, `${needle} has no source definition`);
-        const location = definitions[0];
-        const uri = location.targetUri || location.uri;
-        const range = location.targetSelectionRange || location.range;
-        assert.equal(path.basename(uri.fsPath), expectedFile);
-        assert.ok(fs.readFileSync(uri.fsPath, 'utf8').split(/\r?\n/)[range.start.line].includes(expectedLine), 'Definition points to the declaration');
-        result.definitions.push({ source: document.uri.toString(), needle, uri: uri.toString(), line: range.start.line + 1 });
-        editor.selection = new vscode.Selection(position, position);
-        await vscode.commands.executeCommand('editor.action.revealDefinition');
-        await until(() => vscode.window.activeTextEditor,
-            current => current?.document.uri.toString() === uri.toString() && current.selection.active.line === range.start.line,
-            `${needle}: actual F12 did not open the source`);
-        result.passed.push(`${needle}-definition-provider-and-F12`);
+    const verify = require('./definition')(result, until);
+    if (process.env.SUNFLECK_TEST_F12 === '1') {
+        const files = vscode.workspace.getConfiguration('sunfleck').get('modelFiles');
+        const models = files.flatMap(file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).models);
+        async function binding(file, model, name, expectedFile, declaration) {
+            const property = models.find(item => item.name === model)?.properties.find(item => item.path === name);
+            assert.ok(property?.source, model + '.' + name + ' missing from model export');
+            await verify(file, name, expectedFile, declaration, property.source);
+        }
+
+        const page = path.join(output, '绑定 🌱 %20.fleck');
+        fs.writeFileSync(page, [
+            '<Window xmlns="urn:sunfleck:v1" Model="CounterModel">',
+            '  <StackPanel>',
+            '    <TextBlock Text="{Binding Count, StringFormat=\'Count: {0}\'}"/>',
+            '    <Button Id="increment" Content="{Binding ButtonText}" IsEnabled="{Binding CanIncrement}" Command="{Binding IncrementCount}" CommandMode="Async"/>',
+            '    <TextBox PlaceholderText="{Binding Caption}" IsClearButtonEnabled="True"/>',
+            '    <ItemsControl/><ListView/><TreeView/><DataGrid/>',
+            '  </StackPanel>',
+            '</Window>'
+        ].join('\n'));
+        await binding(page, 'CounterModel', 'Count', 'Program.cs', 'public int Count ');
+        await binding(page, 'CounterModel', 'ButtonText', 'Program.cs', 'public string ButtonText ');
+        await binding(page, 'CounterModel', 'CanIncrement', 'Program.cs', 'public bool CanIncrement ');
+        await binding(page, 'CounterModel', 'IncrementCount', 'Program.cs', 'public Command IncrementCount ');
+        await binding(page, 'CounterModel', 'Caption', 'Program.cs', 'public string Caption ');
+        for (const tag of ['Window', 'Button', 'TextBox', 'ItemsControl', 'ListView', 'TreeView', 'DataGrid']) {
+            await verify(page, '<' + tag, 'Elements.cs', 'class ' + (tag === 'Window' ? 'DocumentWindow' : tag) + ' ');
+        }
+        for (const attribute of ['Command', 'PlaceholderText', 'IsClearButtonEnabled']) {
+            await verify(page, attribute + '=', 'Elements.cs', attribute + 'Property');
+            const { uri, line } = result.definitions.at(-1);
+            const lines = fs.readFileSync(vscode.Uri.parse(uri).fsPath, 'utf8').split(/\r?\n/);
+            const owner = lines.slice(0, line).reverse().find(text => text.includes('public sealed class '));
+            assert.ok(owner?.includes(attribute === 'Command' ? 'class Button ' : 'class TextBox '), attribute);
+        }
+        // The same binding path must resolve in the active model, even after opening another language.
+        for (const [model, header] of [['CCounter', 'model.h'], ['CppCounter', 'model.hpp']]) {
+            const native = path.join(output, model + '.fleck');
+            fs.writeFileSync(native, '<Window xmlns="urn:sunfleck:v1" Model="' + model + '"><TextBlock Text="{Binding Counter.Value}"/></Window>');
+            await binding(native, model, 'Counter.Value', header, '"Counter.Value"');
+        }
+        return;
     }
     const demo = process.env.SUNFLECK_TEST_DEMO;
     if (demo) {

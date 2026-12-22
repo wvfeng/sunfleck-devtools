@@ -121,6 +121,15 @@ module.exports = async function unicode({ fixturePath, output, result, extension
                 result.passed.push('unicode-type-accept-definition-hover-diagnostics-save-' + stage);
             }
         }
+        // The command-mode diagnostic must not hide the declaration of a known command.
+        stage = 'unicode-f12';
+        const verify = require('./definition')(result, until);
+        for (const name of ['Caption', 'SyncCommand']) {
+            const line = sourceLines.findIndex(text => text.includes(name));
+            await verify(fixture.Fleck, name, path.basename(fixture.Source), ' ' + name + ' =>', {
+                uri: fixture.Source, line: line + 1, column: sourceLines[line].indexOf(name) + 1
+            });
+        }
         assert.equal(clients.size, 1);
         assert.equal(new Set(cases.map(value => value.servicePid)).size, 1);
         assert.ok(!records.some(value => value.error));

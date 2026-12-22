@@ -4,7 +4,7 @@ param(
     [string]$BuildDirectory = 'out/devtools',
     [string]$CSharpModel,
     [string]$DemoRoot,
-    [ValidateSet('base', 'diagnostics', 'formatting', 'model-switch', 'multi-root', 'folder-task', 'unicode', 'editing', 'components', 'demo-c', 'demo-cpp', 'demo-csharp')]
+    [ValidateSet('base', 'diagnostics', 'formatting', 'model-switch', 'multi-root', 'folder-task', 'unicode', 'editing', 'components', 'f12', 'demo-c', 'demo-cpp', 'demo-csharp')]
     [string[]]$Suite = @('base', 'diagnostics', 'formatting', 'model-switch', 'multi-root', 'folder-task'),
     [int]$TimeoutSeconds = 120
 )
@@ -89,6 +89,10 @@ try {
                 if (!$DemoRoot) { throw 'Specify -DemoRoot for the independently distributed demo projects.' }
                 $start.Environment['SUNFLECK_TEST_DEMO_ROOT'] = [IO.Path]::GetFullPath($DemoRoot)
                 $arguments += (Join-Path $DemoRoot $name.Substring(5))
+            }
+            'f12' {
+                $start.Environment['SUNFLECK_TEST_F12'] = '1'
+                $arguments += $root
             }
             'components' {
                 $start.Environment['SUNFLECK_TEST_COMPONENTS'] = '1'
@@ -196,6 +200,7 @@ try {
             'multi-root' { 'vscode-multi-root-result.json' }; 'folder-task' { 'vscode-folder-task-result.json' }
             'unicode' { 'vscode-unicode-result.json' }
             'editing' { 'vscode-editing-result.json' }
+            'f12' { 'vscode-f12-result.json' }
             'components' { 'vscode-components-result.json' }
             { $_ -in @('demo-c', 'demo-cpp', 'demo-csharp') } { 'vscode-components-result.json' }
         })
