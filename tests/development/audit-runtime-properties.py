@@ -40,7 +40,12 @@ def document(name,attrs):
     parent={'Run':'TextBlock','Span':'TextBlock','ListItem':'ListView','TabItem':'TabView','TreeItem':'TreeView','DockDocument':'DockGroup','DockTool':'DockGroup'}.get(name)
     if parent: node=f'<{parent}>{node}</{parent}>'
     if name in ('DockSplit','DockGroup','DockDocument','DockTool'): node=f'<DockHost>{node}</DockHost>'
-    resources = f'<Window.Resources><Style Key="sample" TargetType="{name}"/></Window.Resources>' if 'Style=' in attrs else ''
+    target = name
+    if 'ItemContainerStyle=' in attrs:
+        target = {'ItemsControl':'TextBlock', 'TreeView':'TreeItem', 'DataGrid':'DataGridRow',
+                  'TabView':'TabItem', 'NavigationView':'TabItem', 'MenuBar':'ContentPresenter',
+                  'ToolBar':'ContentPresenter', 'ListView':'ListItem', 'ComboBox':'ListItem'}[name]
+    resources = f'<Window.Resources><Style Key="sample" TargetType="{target}"/></Window.Resources>' if 'Style=' in attrs else ''
     return f'<Window xmlns="urn:sunfleck:v1" xmlns:a="urn:audit" Width="400" Height="300">{resources}<StackPanel><Label Id="anchor"/>{node}</StackPanel></Window>'
 
 def snapshot(name,attrs):
@@ -83,7 +88,8 @@ for element in schema['elements']:
         if key=='Id': expected='probe'
         if values[key]['value']!=expected: errors.append(f'{name}.{key} default: {values[key]["value"]!r} != {expected!r}')
         if key=='Id': checked.append('Id (fixture)'); continue
-        value = {'ItemsSource':'{Binding Rows}','Style':'sample','Data':'M0,0 L10,0 L0,10 Z','Fill':'#80402010','Stroke':'#FF203040','StrokeThickness':'2.5','DataContext':'null','Command':'{Binding Action}','CommandMode':'Sync','Anchor':'anchor','Text':'sample','Content':'sample',
+        value = {'ItemContainerStyle':'sample','SelectionMode':'Multiple','ExpandDirection':'Right',
+          'IsClearButtonEnabled':'true','AcceptsReturn':'true','PlaceholderText':'Find','ItemsSource':'{Binding Rows}','Style':'sample','Data':'M0,0 L10,0 L0,10 Z','Fill':'#80402010','Stroke':'#FF203040','StrokeThickness':'2.5','DataContext':'null','Command':'{Binding Action}','CommandMode':'Sync','Anchor':'anchor','Text':'sample','Content':'sample',
           'Foreground':'#80402010','TextAlignment':'Center','TextWrapping':'NoWrap','TextTrimming':'WordEllipsis','LineHeight':'32','TextDecorations':'Underline','FlowDirection':'RightToLeft','FontFamily':'Consolas','FontSize':'23.5','FontWeight':'Bold','FontStyle':'Italic','FontStretch':'Condensed','Visibility':'Hidden','IsHitTestVisible':'false','Background':'#80402010','BorderBrush':'#ff203040','BorderThickness':'1,2,3,4','CornerRadius':'5,6,7,8','CornerMode':'Fixed','ChildCornerMode':'Adaptive','Margin':'1,2,3,4','Width':'61','Height':'27','MinWidth':'31','MinHeight':'13','MaxWidth':'123','MaxHeight':'83',
           'RowDefinitions':'Auto,2*','ColumnDefinitions':'Auto,2*','HorizontalScrollBarVisibility':'Visible','VerticalScrollBarVisibility':'Hidden','Stretch':'Fill','LayoutTransform':'1,0,0,1,3,4','RenderTransform':'1,0,0,1,3,4','RenderTransformOrigin':'0.25,0.5','Opacity':'0.375','Canvas.Left':'-4.5','Canvas.Top':'7.25','Panel.ZIndex':'-3','Grid.Row':'1','Grid.Column':'1','Grid.RowSpan':'2','Grid.ColumnSpan':'2',
           'TabIndex':'7','IsFocusScope':'true','Template':'a:Face','Weight':'3','Spacing':'5','Padding':'4','Ratio':'37','Dock':'Right',

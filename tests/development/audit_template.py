@@ -7,8 +7,9 @@ class Resource(c.Structure):
 
 
 def register_template(native, app, kind, diagnostic):
+    presenter = 'ItemsPresenter' if kind == 'ItemsControl' else 'ContentPresenter'
     xml = (f'<ControlTemplate xmlns="urn:sunfleck:v1" Class="Audit.Face" '
-           f'Namespace="urn:audit" TargetType="{kind}"><ContentPresenter/></ControlTemplate>').encode()
+           f'Namespace="urn:audit" TargetType="{kind}"><{presenter}/></ControlTemplate>').encode()
     entry = Resource(b'audit-face.fleck', xml, len(xml))
     status = native.ui_app_register_fleck_resources(app, c.byref(entry), c.c_size_t(1), c.byref(diagnostic))
     assert status == 0, diagnostic.message.decode()
