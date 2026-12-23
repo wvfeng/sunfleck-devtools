@@ -259,6 +259,15 @@ internal static class Program
         try
         {
             if (args.Length == 1 && args[0] == "--components") { ComponentTests.Run(); ElementTypeTests.Run(); }
+            else if (args.Length == 2 && args[0] == "--compare-scopes")
+            {
+                DevelopmentLanguageTests.CompareMap(args[1]);
+            }
+            else if (args.Length == 1 && args[0] == "--property-bindings")
+            {
+                PropertyBindingTests.Run();
+                DevelopmentLanguageTests.ScopedModels();
+            }
             else if (args.Length == 1 && args[0] == "--async-commands")
             {
                 AsyncCommandTests.Run();

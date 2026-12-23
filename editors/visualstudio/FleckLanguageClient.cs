@@ -163,6 +163,20 @@ public sealed class FleckLanguageClient : ILanguageClient, ILanguageClientCustom
                     CollectProjects(project, projects);
                 }
             }
+            var buffers = new JArray();
+            if (automation is not null)
+            {
+                foreach (EnvDTE.Document document in automation.Documents)
+                {
+                    if (!document.Saved && new[] { ".cs", ".cpp", ".cc", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".inc", ".c" }
+                        .Contains(Path.GetExtension(document.FullName), StringComparer.OrdinalIgnoreCase) &&
+                        document.Object("TextDocument") is EnvDTE.TextDocument text)
+                    {
+                        buffers.Add(new JObject { ["uri"] = new Uri(document.FullName).AbsoluteUri,
+                            ["text"] = text.StartPoint.CreateEditPoint().GetText(text.EndPoint) });
+                    }
+                }
+            }
             string language = SnapshotMargin.Language;
             await TaskScheduler.Default;
             var scopes = new JArray();
@@ -177,10 +191,11 @@ public sealed class FleckLanguageClient : ILanguageClient, ILanguageClientCustom
                     ["modelFiles"] = new JArray(files) });
             }
             var configuration = new JObject { ["modelFiles"] = new JArray(explicitFiles), ["modelScopes"] = scopes, ["language"] = language };
-            string signature = configuration.ToString(Formatting.None) + string.Concat(watched.Select(file =>
+            string signature = configuration.ToString(Formatting.None) + buffers.ToString(Formatting.None) + string.Concat(watched.Select(file =>
                 File.Exists(file) ? $"|{file}:{File.GetLastWriteTimeUtc(file).Ticks}:{new FileInfo(file).Length}" : $"|{file}:missing"));
             if (signature != modelSignature && rpc is { } connection)
             {
+                await connection.NotifyWithParameterObjectAsync("sunfleck/sourceBuffers", new { documents = buffers });
                 await connection.NotifyWithParameterObjectAsync("workspace/didChangeConfiguration", new { settings = new { sunfleck = configuration } });
                 if (ReferenceEquals(rpc, connection))
                 {

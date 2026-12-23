@@ -27,7 +27,7 @@ function render(reveal) {
         const index = visibleRows.findIndex(row => row.id === reveal);
         const top = tree.offsetTop + index * rowHeight;
         if (index >= 0 && (top < window.scrollY || top + rowHeight > window.scrollY + innerHeight)) {
-            window.scrollTo(0, Math.max(0, top - innerHeight / 2));
+            window.scrollTo(window.scrollX, Math.max(0, top - innerHeight / 2));
         }
     }
     paintViewport();
@@ -90,7 +90,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) hover
 tree.addEventListener('click', event => {
     const element = event.target.closest('.row'); if (!element) return;
     const row = byId.get(element.dataset.id); if (!row) return;
-    focused = selected = row.id; element.focus();
+    focused = selected = row.id; element.focus({ preventScroll: true });
     if (event.target.classList.contains('arrow') && row.expandable) toggle(row);
     else if (event.target.closest('.locate')) vscode.postMessage({ type: 'locate', id: row.id });
     else if (row.object) vscode.postMessage({ type: 'select', id: row.id });
@@ -114,7 +114,7 @@ tree.addEventListener('keydown', event => {
         default: return;
     }
     event.preventDefault();
-    if (next) { focused = selected = next.id; if (next.object) vscode.postMessage({ type: 'select', id: next.id }); render(next.id); elements.get(next.id)?.focus(); }
+    if (next) { focused = selected = next.id; if (next.object) vscode.postMessage({ type: 'select', id: next.id }); render(next.id); elements.get(next.id)?.focus({ preventScroll: true }); }
 });
 window.addEventListener('message', event => {
     const message = event.data;
@@ -124,7 +124,7 @@ window.addEventListener('message', event => {
     if (message.type === 'reveal') {
         let row = byId.get(message.id); selected = message.id;
         while (row?.parent) { expanded.add(row.parent); row = byId.get(row.parent); }
-        render(selected); elements.get(selected)?.scrollIntoView({ block: 'nearest' });
+        render(selected); elements.get(selected)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
 });
 // Renew only while the DOM still reports this row under the pointer. The app's

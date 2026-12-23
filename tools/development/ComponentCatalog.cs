@@ -324,11 +324,53 @@ internal sealed partial class LanguageCatalog
     }
     internal FleckValidation? ValidateComponents(FleckDocument document) {
         if (document.Theme || !document.Tags.Any(tag => tag.Name.Contains(':') || tag.Name is "UserControl" or "ControlTemplate" or "ResourceDictionary" || tag.Find("Template") is not null || ComponentElement(tag) is not null)) { return App.ValidateFleck(document.Text); }
-        using var app = new App(Renderer.Software, headless: true);
-        try {
-            app.RegisterFleckResources(componentSources);
-            foreach (var manifest in componentManifests) { app.RegisterComponentManifest(manifest); }
-            return app.ValidateFleckWithComponents(document.Text);
-        } catch (SunfleckException error) { return new FleckValidation(FleckError.Value, 1, 1, error.Message); }
+        FleckValidation? Validate(IReadOnlyDictionary<string, string> resources)
+        {
+            using var app = new App(Renderer.Software, headless: true);
+            try
+            {
+                app.RegisterFleckResources(resources);
+                foreach (var manifest in componentManifests)
+                {
+                    app.RegisterComponentManifest(manifest);
+                }
+                return app.ValidateFleckWithComponents(document.Text);
+            }
+            catch (SunfleckException error)
+            {
+                return new FleckValidation(FleckError.Value, 1, 1, error.Message);
+            }
+        }
+
+        var issue = Validate(componentSources);
+        // A long absolute path can fill the native diagnostic's 128-byte buffer.
+        // Retry only affected resources with short names and restore the real URI.
+        if (issue is null || issue.Message.Length < 32)
+        {
+            return issue;
+        }
+        var aliases = new Dictionary<string, string>();
+        var shortened = new Dictionary<string, string>();
+        foreach (var (file, text) in componentSources)
+        {
+            var name = file;
+            if (file.StartsWith(issue.Message, StringComparison.OrdinalIgnoreCase))
+            {
+                name = $"component-{aliases.Count}.fleck";
+                aliases.Add(name, file);
+            }
+            shortened.Add(name, text);
+        }
+        if (aliases.Count > 0 && Validate(shortened) is { } retry)
+        {
+            foreach (var (key, file) in aliases)
+            {
+                if (retry.Message.StartsWith(key + ":", StringComparison.Ordinal))
+                {
+                    return retry with { Message = file + retry.Message[key.Length..] };
+                }
+            }
+        }
+        return issue;
     }
 }

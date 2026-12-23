@@ -119,6 +119,14 @@ async function start(context) {
         documentSelector: [{ scheme: 'file', language: 'fleck' }],
         middleware: {
             provideDefinition: navigation.provideDefinition,
+            async prepareRename(document, position, token, next) {
+                await flushSourceBuffers();
+                return next(document, position, token);
+            },
+            async provideRenameEdits(document, position, newName, token, next) {
+                await flushSourceBuffers();
+                return next(document, position, newName, token);
+            },
             async provideOnTypeFormattingEdits(document, position, ch, options, token, next) {
                 const version = document.version;
                 const edits = await next(document, position, ch, options, token);
@@ -173,6 +181,7 @@ async function start(context) {
     client = next;
     try {
         await next.start();
+        syncSourceBuffers();
         watchModelFiles(watchedFiles(files));
     } catch (error) {
         if (client === next) {
@@ -180,6 +189,30 @@ async function start(context) {
         }
         await vscode.window.showErrorMessage(tr('Fleck 语言服务启动失败', 'Fleck language server failed to start') + ': ' + error.message);
     }
+}
+
+let bufferTimer;
+const sentBuffers = new WeakMap();
+function syncSourceBuffers() {
+    clearTimeout(bufferTimer);
+    bufferTimer = setTimeout(() => { void flushSourceBuffers(); }, 200);
+}
+
+async function flushSourceBuffers() {
+    if (!client?.isRunning()) { return; }
+    clearTimeout(bufferTimer);
+    bufferTimer = undefined;
+    const documents = vscode.workspace.textDocuments
+        .filter(d => d.isDirty && /\.(cs|c|cpp|cc|cxx|h|hh|hpp|hxx|inl|inc)$/i.test(d.uri.path) &&
+            d.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(d.uri))
+        .map(d => ({ uri: d.uri.toString(), text: d.getText() }));
+    // A definition lookup can open and close clean headers while rename is in flight.
+    // Avoid invalidating its snapshot when no unsaved document changed.
+    const signature = JSON.stringify(documents);
+    const current = client;
+    if ((sentBuffers.get(current) || '[]') === signature) { return; }
+    await current.sendNotification('sunfleck/sourceBuffers', { documents });
+    sentBuffers.set(current, signature);
 }
 
 function restart(context) {
@@ -254,10 +287,16 @@ async function activate(context) {
         }
     }));
     context.subscriptions.push(vscode.commands.registerCommand('sunfleck.restartLanguageServer', () => restart(context)));
+    const changedSource = d => { if (['csharp', 'cpp', 'c'].includes(d.languageId)) { syncSourceBuffers(); } };
+    context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(e => changedSource(e.document)),
+        vscode.workspace.onDidCloseTextDocument(changedSource), vscode.workspace.onDidSaveTextDocument(changedSource));
     const watcher = vscode.workspace.createFileSystemWatcher('**/*.fleckmodel.json');
     context.subscriptions.push(watcher, watcher.onDidCreate(updateModels), watcher.onDidChange(updateModels), watcher.onDidDelete(updateModels));
     const typeWatcher = vscode.workspace.createFileSystemWatcher('**/*.{c,cc,cpp,cxx,h,hh,hpp,hxx,inl,ixx,cs,csproj,props,targets,fleck,fleckcomponents.json,project.json}');
     const typesChanged = uri => {
+        // Opening a C# project in Roslyn writes assembly attributes to obj.
+        // Invalidating the index on these events cancels the lookup that caused them.
+        if (/\/(?:obj|bin)\/.*\.(?:cs|props|targets)$/i.test(uri.path)) { return; }
         if (client?.isRunning() && !stopping) {
             void client.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri.toString(), type: 2 }] });
         }

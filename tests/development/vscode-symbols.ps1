@@ -1,6 +1,8 @@
 param(
     [string] $Workspace,
     [switch] $Nested,
+    [string] $RenameServer,
+    [switch] $Scoped,
     [switch] $MultiProject,
     [switch] $CurrentPage,
     [switch] $Installed,
@@ -31,7 +33,54 @@ if ($Installed) {
     $Extension = "$run/package/extension"
 }
 $test = 'model-symbols.js'
-if ($Nested) {
+if ($RenameServer) {
+    $Workspace = (New-Item -ItemType Directory "$run/fixture").FullName
+    $test = 'rename.js'
+    New-Item -ItemType Directory "$Workspace/.vscode" | Out-Null
+    @{ 'sunfleck.serverPath' = (Resolve-Path $RenameServer).Path } | ConvertTo-Json | Set-Content "$Workspace/.vscode/settings.json"
+    Set-Content "$Workspace/fleck.project.json" '{"language":"cpp","compileCommands":"compile_commands.json"}'
+    Set-Content "$Workspace/Page.fleck" '<Window xmlns="urn:sunfleck:v1" xmlns:m="cpp-namespace:Example" Model="m:Page"><TextBlock Text="{Binding count}"/></Window>'
+    Set-Content "$Workspace/Page.h" 'namespace Example { struct Page { int count; }; }'
+    Set-Content "$Workspace/Page.cpp" "#include `"Page.h`"`nint read(Example::Page p) { return p.count; }"
+    ConvertTo-Json -InputObject @(@{directory=$Workspace;file="$Workspace/Page.cpp";arguments=@('clang++','-std=c++20','-c',"$Workspace/Page.cpp")}) -Depth 5 | Set-Content "$Workspace/compile_commands.json"
+} elseif ($Scoped) {
+    $Workspace = (New-Item -ItemType Directory "$run/fixture").FullName
+    $test = 'scoped-symbols.js'
+    Copy-Item -LiteralPath "$PSScriptRoot/fixtures/typed-rows" -Destination "$Workspace/typed-rows" -Recurse
+    Set-Content "$Workspace/fleck.project.json" '{"language":"cpp","compileCommands":"compile_commands.json"}'
+    @"
+<Window xmlns="urn:sunfleck:v1" Model="vm:Desktop" xmlns:vm="cpp-namespace:Example">
+  <DataGrid ItemsSource="{Binding rows}" ItemModel="vm:Row" RowDepthPath="depth">
+    <DataGrid.Columns>
+      <DataGridTextColumn Header="{Binding title}" Binding="{Binding name}"/>
+      <DataGridTemplateColumn Header="Status">
+        <DataGridTemplateColumn.CellTemplate>
+          <DataTemplate><TextBox Text="{Binding status, Mode=TwoWay}"/></DataTemplate>
+        </DataGridTemplateColumn.CellTemplate>
+      </DataGridTemplateColumn>
+    </DataGrid.Columns>
+  </DataGrid>
+</Window>
+"@ | Set-Content "$Workspace/Page.fleck"
+    @"
+#include <string>
+namespace sunfleck { template<class T> struct ObservableProperty { T value; }; template<class T> struct ObservableCollection {}; }
+namespace Example {
+struct Row {
+    int depth;
+    sunfleck::ObservableProperty<int> name;
+    std::string status() const;
+    void setStatus(std::string value);
+};
+struct Desktop {
+    std::string title;
+    sunfleck::ObservableCollection<Example::Row> rows;
+};
+}
+"@ | Set-Content "$Workspace/Desktop.h"
+    '#include "Desktop.h"' | Set-Content "$Workspace/Desktop.cpp"
+    ConvertTo-Json -InputObject @(@{directory=$Workspace;file="$Workspace/Desktop.cpp";arguments=@('clang++','-std=c++20','-c',"$Workspace/Desktop.cpp")}) -Depth 5 | Set-Content "$Workspace/compile_commands.json"
+} elseif ($Nested) {
     $Workspace = (New-Item -ItemType Directory "$run/fixture").FullName
     $test = 'nested-symbols.js'
     Set-Content "$Workspace/.sunfleck-test-fixture" 'Nested'

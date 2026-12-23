@@ -45,6 +45,17 @@ function word(doc, position) {
 
 // Refine a confirmed document symbol only. Display text is never used to
 // locate the identifier. Leave wrapped/macro declarations uncertain.
+// Symbol ranges include multi-line declarations. Preserve the collection
+// argument even when cpptools only reports a getter's display name.
+function collectionInfo(doc, child, pos) {
+    const start = child.range?.start;
+    if (!start || pos.line - start.line > 12) { return {}; }
+    const prefix = doc.getText(new vscode.Range(start, pos));
+    const match = prefix.match(/(?:^|\s)((?:sunfleck::)?ObservableCollection\s*<\s*((?:\w+::)*\w+)\s*>)\s*(?:const\s*)?&?\s*$/);
+    if (!match) { return {}; }
+    return { type: match[1].replace(/\s/g, ''), itemModel: match[2], valueType: 'model', writable: false };
+}
+
 function methodInfo(doc, pos, display) {
     const declaration = doc.lineAt(pos.line).text.slice(0, pos.character).trimEnd();
     const start = display.indexOf('(');
@@ -52,10 +63,11 @@ function methodInfo(doc, pos, display) {
     if (start < 0 || end < 0 || !declaration) { return {}; }
     const parameter = display.slice(start + 1, end).trim();
     const returnsVoid = declaration === 'void' || declaration.endsWith(' void');
-    if (!returnsVoid) { return { kind: 'getter', readable: parameter.length === 0 }; }
+    if (!returnsVoid) { return { type: declaration, kind: 'getter', readable: parameter.length === 0 }; }
     const modes = !parameter || parameter === 'void' ? ['Sync', 'Async'] :
         ['Node', 'sunfleck::Node'].includes(parameter) ? ['Sync'] :
         ['CancellationToken', 'sunfleck::CancellationToken'].includes(parameter) ? ['Async'] : undefined;
+    if (!modes && parameter && !parameter.includes(',')) { return { kind: 'setter', readable: false }; }
     return { readable: !!modes, valueType: 'command', commandModes: modes, writable: false };
 }
 
@@ -75,9 +87,11 @@ function classes(doc, items, parent = '') {
                 const pos = (child.selectionRange || child.range).start;
                 const identifier = word(doc, pos);
                 if (!identifier || identifier === name) { continue; }
+                const type = doc.lineAt(pos.line).text.slice(0, pos.character).trim().replace(/^(?:public|private|protected):\s*/, '');
                 members.push({ name: identifier, owner: full, kind: method ? 'method' : 'field',
                     source: source(doc.uri, pos), signature: child.name, implementation: !method,
-                    ...(method ? methodInfo(doc, pos, child.name) : {}) });
+                    ...(method ? methodInfo(doc, pos, child.name) : { type, writable: !/^const\b/.test(type) }),
+                    ...collectionInfo(doc, child, pos) });
             }
             rows.push({ full, start, symbols: [{ name, owner, kind: 'type', signature: full, source: source(doc.uri, start) }, ...members] });
         }

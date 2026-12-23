@@ -50,36 +50,89 @@ internal sealed class FleckDocument(string text)
         name.Length is > 0 and <= 512 && name.Split(new[] { separator }, StringSplitOptions.None)
             .All(part => Regex.IsMatch(part, @"\A[A-Za-z_][A-Za-z_0-9]*\z")) ? name : null;
 
-    internal string? Model
+    internal string? Model => Root is { Name: "Window" or "UserControl" } root ? ResolveModel(root, "Model") : null;
+
+    internal static string? ResolveModel(Tag tag, string attribute)
     {
-        get
+        if (tag.Find(attribute) is not { Closed: true } model ||
+            tag.Attributes.Count(a => a.Name == attribute) != 1)
         {
-            if (Window is not { } window || window.Find("Model") is not { Closed: true } model ||
-                window.Attributes.Count(a => a.Name == "Model") != 1)
+            return null;
+        }
+        var raw = DecodeName(model.Value);
+        if (!raw.Contains(':'))
+        {
+            return ValidModel(raw, ".");
+        }
+        var parts = raw.Split(':');
+        if (parts.Length != 2 || !Regex.IsMatch(parts[0], @"\A[A-Za-z_][A-Za-z_0-9-]{0,63}\z") || parts[1].Contains('.'))
+        {
+            return null;
+        }
+        var prefix = "xmlns:" + parts[0];
+        while (tag.Find(prefix) is null && tag.Parent is { } parent)
+        {
+            tag = parent;
+        }
+        var declarations = tag.Attributes.Where(a => a.Name == prefix).ToArray();
+        if (declarations.Length != 1 || !declarations[0].Closed)
+        {
+            return null;
+        }
+        var ns = DecodeName(declarations[0].Value);
+        string? delimiter = ns.StartsWith("cpp-namespace:", StringComparison.Ordinal) ? "::" :
+            ns.StartsWith("clr-namespace:", StringComparison.Ordinal) ? "." : null;
+        return delimiter is null ? null : ValidModel(ns.Substring(14) + delimiter + parts[1], delimiter);
+    }
+    internal static IEnumerable<string> ModelReferences(Tag tag, string model)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (Tag? current = tag; current is not null; current = current.Parent)
+        {
+            foreach (var attribute in current.Attributes)
             {
-                return null;
+                if (!attribute.Name.StartsWith("xmlns:", StringComparison.Ordinal) || !seen.Add(attribute.Name))
+                {
+                    continue;
+                }
+                var ns = DecodeName(attribute.Value);
+                string? separator = ns.StartsWith("cpp-namespace:", StringComparison.Ordinal) ? "::" :
+                    ns.StartsWith("clr-namespace:", StringComparison.Ordinal) ? "." : null;
+                if (separator is null || !model.StartsWith(ns.Substring(14) + separator, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                var local = model.Substring(ns.Length - 14 + separator.Length);
+                if (!local.Contains('.') && !local.Contains(':'))
+                {
+                    yield return attribute.Name.Substring(6) + ":" + local;
+                }
             }
-            var raw = DecodeName(model.Value);
-            if (!raw.Contains(':'))
-            {
-                return ValidModel(raw, ".");
-            }
-            var parts = raw.Split(':');
-            if (parts.Length != 2 || !Regex.IsMatch(parts[0], @"\A[A-Za-z_][A-Za-z_0-9-]{0,63}\z") || parts[1].Contains('.'))
-            {
-                return null;
-            }
-            var declarations = window.Attributes.Where(a => a.Name == "xmlns:" + parts[0]).ToArray();
-            if (declarations.Length != 1 || !declarations[0].Closed)
-            {
-                return null;
-            }
-            var ns = DecodeName(declarations[0].Value);
-            string? delimiter = ns.StartsWith("cpp-namespace:", StringComparison.Ordinal) ? "::" :
-                ns.StartsWith("clr-namespace:", StringComparison.Ordinal) ? "." : null;
-            return delimiter is null ? null : ValidModel(ns.Substring(14) + delimiter + parts[1], delimiter);
+        }
+        if (!model.Contains(':'))
+        {
+            yield return model;
         }
     }
+
+    internal static bool IsDeclaration(Tag tag, string attribute) =>
+        attribute == "Model" && tag.Name is "Window" or "UserControl" or "DataTemplate" or "HierarchicalDataTemplate" ||
+        attribute == "ItemModel" && IsCollection(tag.Name);
+
+    internal static bool IsCollection(string name) =>
+        name is "ItemsControl" or "ListView" or "TabView" or "MenuBar" or "ToolBar" or "NavigationView" or "TreeItem" or "ComboBox" or "TreeView" or "DataGrid";
+
+    internal IEnumerable<(Attribute Attribute, string? Model)> Models()
+    {
+        foreach (var tag in Tags.Where(t => !t.Closing))
+        {
+            foreach (var attribute in tag.Attributes.Where(a => IsDeclaration(tag, a.Name)))
+            {
+                yield return (attribute, ResolveModel(tag, attribute.Name));
+            }
+        }
+    }
+
     internal bool Theme => Tags.FirstOrDefault(tag => !tag.Closing)?.Name == "Theme";
 
     private static bool NameChar(char c) =>

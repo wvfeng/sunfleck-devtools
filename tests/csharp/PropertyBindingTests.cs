@@ -46,8 +46,134 @@ internal static class PropertyBindingTests
         }
     }
 
+    private sealed class Parent : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler? PropertyChanged;
+        public Model Child { get; private set; } = new();
+        public void Replace(Model child)
+        {
+            Child = child;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Child)));
+        }
+    }
+
+    private static void BindingObjects()
+    {
+        using var app = new App(Renderer.Software, headless: true);
+        var row = new Model();
+        var left = new Sunfleck.Elements.TextBlock(app);
+        var right = new Sunfleck.Elements.TextBlock(app);
+        var text = Sunfleck.Elements.TextBlock.TextProperty;
+        var binding = new Binding(nameof(Model.Name)) { Source = row };
+        var first = left.SetBinding(text, binding);
+        right.SetBinding(text, binding);
+        row.Name = "Changed";
+        row.Notify(nameof(Model.Name));
+        Check(left.Text == row.Name && right.Text == row.Name, "Reusable binding");
+        first.Clear();
+        row.Name = "Next";
+        row.Notify(nameof(Model.Name));
+        Check(left.Text != row.Name && right.Text == row.Name, "Independent expressions");
+        right.ClearBinding(text);
+        Check(row.Subscribers == 0, "Release adapter on clear");
+
+        right.SetBinding(text, binding);
+        right.Text = "local";
+        Check(row.Subscribers == 0, "Replacing a binding with a local value releases its adapter");
+
+        var oldExpression = left.SetBinding(text, binding);
+        var replacement = left.SetBinding(text, binding);
+        oldExpression.Clear();
+        Check(!oldExpression.IsAttached && replacement.IsAttached, "Stale expression must not affect its replacement");
+        row.Name = "Explicit";
+        replacement.UpdateTarget();
+        Check(left.Text == "Explicit" && !replacement.HasError && replacement.SourceId != 0, "Update target");
+        replacement.Clear();
+        using (var converted = app.CreatePropertyModel(row))
+        {
+            converted.AddConverter<string>("Upper", values => ((string)values[0]!).ToUpperInvariant());
+            var expression = left.SetBinding(text, new Binding("Name") { Source = converted, Converter = "Upper" });
+            Check(left.Text == "EXPLICIT" && expression.Path == "Name", "Object converter");
+            expression.Clear();
+        }
+
+        var parent = new Parent();
+        var old = parent.Child;
+        var label = app.CreateNode(NodeKind.TextBlock);
+        using var adapter = app.CreatePropertyModel(parent);
+        label.DataContext = adapter;
+        label.SetBinding(PropertyTarget.Text, new Binding("Child.Name"));
+        parent.Replace(new Model { Name = "Replacement" });
+        old.Name = "Detached";
+        old.Notify(nameof(Model.Name));
+        Check(label.Text == "Replacement", "Old source is detached");
+        parent.Child.Name = "Current";
+        parent.Child.Notify(nameof(Model.Name));
+        Check(label.Text == "Current", "New source is observed");
+        label.ClearBinding(PropertyTarget.Text);
+    }
+
+    private static void RelativeSources()
+    {
+        using var app = new App(Renderer.Software, headless: true);
+        const string template = """
+            <ControlTemplate xmlns="urn:sunfleck:v1" Class="Test.Face" Namespace="urn:scope" TargetType="Button">
+                <Border><TextBlock Text="Test"/></Border>
+            </ControlTemplate>
+            """;
+        app.RegisterFleckResources([new("face.fleck", template)]);
+        app.LoadFleck("""
+            <Window xmlns="urn:sunfleck:v1" xmlns:f="urn:scope">
+                <Button Id="host" Width="42" Template="f:Face"/>
+            </Window>
+            """);
+        app.OpenWindow();
+        app.Poll(0);
+        var host = app.FindFleckNode("host");
+        var frame = host.GetChild(TreeKind.Visual, 0);
+        var label = frame.GetChild(TreeKind.Visual, 0);
+        var square = host.SetBinding(PropertyTarget.Height, new Binding("Width") { RelativeSource = RelativeSource.Self });
+        Check(square.IsAttached && host.Height == 42, "Self reads target Width");
+        frame.Width = 17;
+        var parent = label.SetBinding(PropertyTarget.Width, new Binding("Width") { RelativeSource = RelativeSource.TemplatedParent });
+        host.Width = 56;
+        Check(host.Height == 56 && label.Width == 56 && frame.Width == 17, "Template source is the host");
+        foreach (var invalid in new Binding[]
+        {
+            new("Width") { RelativeSource = RelativeSource.Self, Source = new Model() },
+            new("Width") { RelativeSource = RelativeSource.Self, ElementName = "host" },
+            new("Width") { RelativeSource = RelativeSource.TemplatedParent, AncestorType = "Button" },
+            new("Width") { RelativeSource = RelativeSource.FindAncestor }
+        })
+        {
+            try
+            {
+                host.SetBinding(PropertyTarget.Height, invalid);
+                throw new InvalidOperationException("Conflicting sources accepted");
+            }
+            catch (ArgumentException)
+            {
+                Check(square.IsAttached, "Invalid binding replaced a live expression");
+            }
+        }
+        var state = frame.SetBinding(PropertyTarget.Opacity, new Binding("IsEnabled") { RelativeSource = RelativeSource.TemplatedParent });
+        host.IsEnabled = false;
+        app.Poll(0);
+        Check(state.IsAttached && (double)frame.GetProperty(PropertyTarget.Opacity)! == 0, "Template state change");
+        host.IsEnabled = true;
+        state.UpdateTarget();
+        Check((double)frame.GetProperty(PropertyTarget.Opacity)! == 1, "Template state refresh");
+        state.Clear();
+        square.Clear();
+        parent.Clear();
+        Check(!state.IsAttached && !square.IsAttached && !parent.IsAttached, "Clear relative bindings");
+    }
+
     internal static void Run()
     {
+        RelativeSources();
+        BindingObjects();
+        BindingTests.ObservableRowTests.Run();
         using (var app = new App(Renderer.Software, headless: true))
         {
             var model = new Model();

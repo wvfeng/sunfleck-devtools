@@ -535,6 +535,8 @@ internal sealed partial class LanguageCatalog
             if (property is not JsonObject || property["path"] is not JsonValue path || !path.TryGetValue<string>(out var text) || string.IsNullOrEmpty(text) || !paths.Add(text) ||
                 property["type"]?.GetValue<string>() is not ("string" or "bool" or "integer" or "number" or "command" or "model" or
                     "color" or "thickness" or "cornerRadius" or "point" or "size" or "matrix" or "length" or "enum") ||
+                property["itemModel"] is { } item && (property["type"]?.ToString() != "model" ||
+                    item is not JsonValue declared || !declared.TryGetValue<string>(out var itemType) || string.IsNullOrWhiteSpace(itemType)) ||
                 property["writable"] is not JsonValue writable || !writable.TryGetValue<bool>(out _))
             {
                 throw new InvalidDataException("Invalid or duplicate model property.");
@@ -565,8 +567,9 @@ internal sealed partial class LanguageCatalog
 
     internal (JsonObject? Data, string? Uncertainty) BindingModel(FleckDocument document, FleckDocument.Tag tag, string attribute)
     {
-        string? prefix = BindingPrefix(tag, attribute);
-        var name = ModelName(document);
+        var scope = BindingScope(document, tag, attribute);
+        string? prefix = scope.Model is null && scope.Prefix is not null ? InheritedBinding?.Prefix + scope.Prefix : scope.Prefix;
+        var name = scope.Model ?? ModelName(document);
         if (name is null && document.Root?.Name == "UserControl")
         {
             return (null, Localize("无法确定此组件的唯一模型上下文。", "No unique model context could be determined for this component."));
@@ -575,7 +578,7 @@ internal sealed partial class LanguageCatalog
         {
             var root = Model(name);
             if (prefix is not null && root.Data?["sourceOnly"] is not null &&
-                Index?.ContextModel(prefix) is { } context)
+                IndexFor(name)?.ContextModel(prefix) is { } context)
             {
                 return (context, root.Uncertainty);
             }
@@ -622,7 +625,7 @@ internal sealed partial class LanguageCatalog
         }
         if (name is null || !models.TryGetValue(name, out var model))
         {
-            if (Index is { } index && name is not null)
+            if (IndexFor(name) is { } index && name is not null)
             {
                 if (index.Types.Length > 1)
                 {

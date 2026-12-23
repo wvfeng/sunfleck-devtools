@@ -126,10 +126,45 @@ internal sealed class FleckSymbolBridge
         {
             return;
         }
-        rows.Add(new JObject
+        var symbol = new JObject
         {
             ["name"] = element.Name, ["kind"] = kind, ["owner"] = owner, ["signature"] = element.FullName,
             ["source"] = new JObject { ["uri"] = new Uri(file).AbsoluteUri, ["line"] = point.Line, ["column"] = point.LineCharOffset }
-        });
+        };
+        if (kind is "method" or "field")
+        {
+            try
+            {
+                string type = member.Type.AsString;
+                symbol["type"] = type;
+                var collection = System.Text.RegularExpressions.Regex.Match(type,
+                    @"(?:^|\s)(?:sunfleck::)?ObservableCollection\s*<\s*(?:(?:struct|class)\s+)?((?:\w+::)*\w+)\s*>\s*(?:const\s*)?&?\s*$");
+                if (collection.Success)
+                {
+                    symbol["itemModel"] = collection.Groups[1].Value;
+                    symbol["valueType"] = "model";
+                    symbol["writable"] = false;
+                    symbol["readable"] = kind == "field" || member.Parameters.Count == 0;
+                }
+                else if (kind == "field")
+                {
+                    symbol["writable"] = !type.StartsWith("const ", StringComparison.Ordinal);
+                }
+                else if (type == "void" && member.Parameters.Count == 1)
+                {
+                    string parameter = member.Parameters.Item(1).Type.AsString;
+                    if (parameter is not ("Node" or "sunfleck::Node" or "CancellationToken" or "sunfleck::CancellationToken"))
+                    {
+                        symbol["kind"] = "setter";
+                        symbol["readable"] = false;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Incomplete declarations can still provide a location for navigation.
+            }
+        }
+        rows.Add(symbol);
     }
 }

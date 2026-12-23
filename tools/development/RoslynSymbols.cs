@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.MSBuild;
 
 namespace Sunfleck.Development;
 
-internal sealed class RoslynSymbols(IReadOnlyList<string> files, bool trusted) : ILanguageSymbolProvider
+internal sealed partial class RoslynSymbols(IReadOnlyList<string> files, bool trusted, IReadOnlyDictionary<string, string>? buffers = null) : ILanguageSymbolProvider
 {
     private static readonly Lazy<bool> Registered = new(() =>
     {
@@ -17,6 +17,18 @@ internal sealed class RoslynSymbols(IReadOnlyList<string> files, bool trusted) :
     });
     private readonly System.Collections.Concurrent.ConcurrentDictionary<SymbolSource, INamedTypeSymbol> nested = [];
     private IReadOnlyList<Compilation>? compilations;
+    private Task<IReadOnlyList<Compilation>>? loading;
+    internal string[] ModelTypes { get; private set; } = [];
+
+    private async Task<IReadOnlyList<Compilation>> LoadModels(SymbolProject project, CancellationToken token)
+    {
+        var result = await Load(project, token);
+        ModelTypes = result.SelectMany(c => c.GetSymbolsWithName(_ => true, SymbolFilter.Type, token))
+            .OfType<INamedTypeSymbol>().Where(t => !t.IsImplicitlyDeclared && !t.IsGenericType && !t.IsStatic &&
+                t.TypeKind is TypeKind.Class or TypeKind.Interface && t.Locations.Any(l => l.IsInSource))
+            .Select(t => t.ToDisplayString()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        return result;
+    }
     private string? reason;
     private string origin = "roslyn";
 
@@ -33,7 +45,12 @@ internal sealed class RoslynSymbols(IReadOnlyList<string> files, bool trusted) :
     public Task<SymbolResult[]> Query(SymbolProject project, SymbolQuery[] queries, CancellationToken token) =>
         Task.Run(async () =>
         {
-            compilations ??= await Load(project, token);
+            Task<IReadOnlyList<Compilation>> pending;
+            lock (nested)
+            {
+                pending = loading ??= LoadModels(project, token);
+            }
+            compilations = await pending.WaitAsync(token);
             return queries.Select(q => Find(q, token)).ToArray();
         }, token);
 
@@ -87,17 +104,35 @@ internal sealed class RoslynSymbols(IReadOnlyList<string> files, bool trusted) :
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Append(typeof(Sunfleck.Command).Assembly.Location)
             .Distinct().Select(path => MetadataReference.CreateFromFile(path));
         var trees = files.Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && InSourceProject(f) && File.Exists(f))
-            .Select(f => CSharpSyntaxTree.ParseText(File.ReadAllText(f), path: f, cancellationToken: token));
+            .Select(f => CSharpSyntaxTree.ParseText(buffers?.GetValueOrDefault(f) ?? File.ReadAllText(f), path: f, cancellationToken: token));
         return [CSharpCompilation.Create("FleckModels", trees, references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))];
     }
 
     private async Task<IReadOnlyList<Compilation>> Open(string file, CancellationToken token)
     {
-        using var workspace = MSBuildWorkspace.Create();
+        using (var workspace = MSBuildWorkspace.Create())
+        {
+            return await OpenProjects(workspace, file, token);
+        }
+    }
+
+    private async Task<IReadOnlyList<Compilation>> OpenProjects(MSBuildWorkspace workspace, string file, CancellationToken token)
+    {
         await workspace.OpenProjectAsync(file, cancellationToken: token);
+        var solution = workspace.CurrentSolution;
+        if (buffers is not null)
+        {
+            foreach (var (path, text) in buffers)
+            {
+                foreach (var id in solution.GetDocumentIdsWithFilePath(path))
+                {
+                    solution = solution.WithDocumentText(id, Microsoft.CodeAnalysis.Text.SourceText.From(text, System.Text.Encoding.UTF8));
+                }
+            }
+        }
         var result = new List<Compilation>();
-        foreach (var project in workspace.CurrentSolution.Projects.Where(p => p.Language == LanguageNames.CSharp))
+        foreach (var project in solution.Projects.Where(p => p.Language == LanguageNames.CSharp))
         {
             if (await project.GetCompilationAsync(token) is { } compilation)
             {
@@ -131,14 +166,16 @@ internal sealed class RoslynSymbols(IReadOnlyList<string> files, bool trusted) :
             var seen = new HashSet<string>();
             for (var current = type; current is not null; current = current.BaseType)
             {
+                var origins = ToolkitOrigins(current);
                 foreach (var property in current.GetMembers().OfType<IPropertySymbol>())
                 {
                     if (property.IsStatic || property.IsIndexer || property.GetMethod?.DeclaredAccessibility != Accessibility.Public ||
-                        !seen.Add(property.Name) || Source(property) is not { } location)
+                        !seen.Add(property.Name) || Source(origins.GetValueOrDefault(property.Name) ?? property) is not { } location)
                     {
                         continue;
                     }
-                    var kind = PropertyKind(property.Type);
+                    var element = CollectionElement(property.Type);
+                    var kind = element is null ? PropertyKind(property.Type) : "model";
                     string[]? modes = null;
                     if (kind == "command" && property.GetAttributes().FirstOrDefault(a =>
                         a.AttributeClass?.ToDisplayString() == "Sunfleck.CommandModesAttribute") is { } attr &&
@@ -152,11 +189,55 @@ internal sealed class RoslynSymbols(IReadOnlyList<string> files, bool trusted) :
                     }
                     rows.Add(new(property.Name, current.ToDisplayString(), "property", location, property.Type.ToDisplayString(),
                         property.ToDisplayString() + " · " + property.Type.ToDisplayString(), "public",
-                        property.SetMethod?.DeclaredAccessibility == Accessibility.Public, modes, kind, kind is not null, true));
+                        element is null && property.SetMethod?.DeclaredAccessibility == Accessibility.Public,
+                        modes, kind, kind is not null, true, ItemModel: element));
                 }
             }
         }
         return new(rows.ToArray(), reason is null, reason, origin);
+    }
+
+    // Index only properties that exist in the actual compilation. Navigation
+    // points to the authoring declaration instead of a transient generator tree.
+    private static Dictionary<string, ISymbol> ToolkitOrigins(INamedTypeSymbol type)
+    {
+        var result = new Dictionary<string, ISymbol>(StringComparer.Ordinal);
+        foreach (var member in type.GetMembers())
+        {
+            if (member is not (IFieldSymbol or IMethodSymbol or IPropertySymbol)) { continue; }
+            foreach (var attribute in member.GetAttributes())
+            {
+                string name = member.Name;
+                switch (attribute.AttributeClass?.ToDisplayString())
+                {
+                    case "CommunityToolkit.Mvvm.ComponentModel.ObservablePropertyAttribute":
+                        if (member is IFieldSymbol)
+                        {
+                            name = name.StartsWith("m_", StringComparison.Ordinal) ? name[2..] : name.TrimStart('_');
+                            if (name.Length == 0) { continue; }
+                            name = char.ToUpperInvariant(name[0]) + name[1..];
+                        }
+                        result[name] = member;
+                        break;
+                    case "CommunityToolkit.Mvvm.Input.RelayCommandAttribute" when member is IMethodSymbol method:
+                        if (name.StartsWith("On", StringComparison.Ordinal) && name.Length > 2 && !char.IsLower(name[2]))
+                        {
+                            name = name[2..];
+                        }
+                        if (name.EndsWith("Async", StringComparison.Ordinal) && !method.ReturnsVoid)
+                        {
+                            name = name[..^5];
+                        }
+                        result[name + "Command"] = member;
+                        if (attribute.NamedArguments.Any(p => p.Key == "IncludeCancelCommand" && p.Value.Value is true))
+                        {
+                            result[name + "CancelCommand"] = member;
+                        }
+                        break;
+                }
+            }
+        }
+        return result;
     }
 
     private static SymbolSource? Source(ISymbol symbol)
@@ -169,6 +250,21 @@ internal sealed class RoslynSymbols(IReadOnlyList<string> files, bool trusted) :
         return new(RuntimeModels.SourceUri(span.Path), span.StartLinePosition.Line + 1, span.StartLinePosition.Character + 1);
     }
 
+    private static string? CollectionElement(ITypeSymbol type)
+    {
+        foreach (var candidate in type.AllInterfaces.Cast<ITypeSymbol>().Prepend(type).OfType<INamedTypeSymbol>())
+        {
+            if (candidate.IsGenericType && candidate.OriginalDefinition.ToDisplayString() is
+                "System.Collections.Generic.IList<T>" or "System.Collections.Generic.IReadOnlyList<T>" &&
+                candidate.TypeArguments[0] is { IsReferenceType: true } item)
+            {
+                return item.SpecialType == SpecialType.System_String ? "System.String" :
+                    item.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString();
+            }
+        }
+        return null;
+    }
+
     private static string? PropertyKind(ITypeSymbol type) => type.SpecialType switch
     {
         SpecialType.System_String => "string",
@@ -176,7 +272,8 @@ internal sealed class RoslynSymbols(IReadOnlyList<string> files, bool trusted) :
         SpecialType.System_Single or SpecialType.System_Double => "number",
         SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_UInt16 or
             SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 => "integer",
-        _ when type.ToDisplayString() == "Sunfleck.Command" => "command",
+        _ when type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString() is "Sunfleck.Command" or "System.Windows.Input.ICommand" ||
+            type.AllInterfaces.Any(i => i.ToDisplayString() == "System.Windows.Input.ICommand") => "command",
         _ when type.ToDisplayString() == "Sunfleck.PropertyModel" ||
             type.AllInterfaces.Any(i => i.ToDisplayString() == "System.ComponentModel.INotifyPropertyChanged") => "model",
         _ => null

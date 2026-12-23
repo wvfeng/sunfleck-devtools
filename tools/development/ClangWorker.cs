@@ -6,7 +6,7 @@ using static Sunfleck.Development.ClangApi;
 
 namespace Sunfleck.Development;
 
-internal sealed class ClangWorker(string root, string page, SymbolQuery[] definitions)
+internal sealed partial class ClangWorker(string root, string page, SymbolQuery[] definitions)
 {
     private const int Struct = 2, Class = 4, Field = 6, Function = 8, Variable = 9, Method = 21, Namespace = 22,
         Base = 44, Reference = 101, Member = 102, Call = 103, Literal = 109, Initializer = 119;
@@ -28,6 +28,7 @@ internal sealed class ClangWorker(string root, string page, SymbolQuery[] defini
 
     private SymbolResult Result()
     {
+        if (Renaming) { return RenameResult(); }
         if (definitions.Length != 0)
         {
             return new(implementations.Values.ToArray(), Origin: "libclang");
@@ -80,12 +81,16 @@ internal sealed class ClangWorker(string root, string page, SymbolQuery[] defini
             var clock = Stopwatch.StartNew();
             foreach (var command in entries)
             {
-                if (definitions.Length != 0 && clock.Elapsed >= TimeSpan.FromSeconds(14))
+                if (!Renaming && definitions.Length != 0 && clock.Elapsed >= TimeSpan.FromSeconds(14))
                 {
                     break;
                 }
                 string directory = clang_CompileCommand_getDirectory(command).ToString();
                 string source = Path.GetFullPath(clang_CompileCommand_getFilename(command).ToString(), directory);
+                // CMake also lists synthetic PCH units, generated C and resources.
+                if (Renaming && (Path.GetExtension(source).ToLowerInvariant() is ".rc" or ".c" ||
+                    Path.GetFileName(source) == "cmake_pch.cxx" && !InProject(source))) { continue; }
+                if (Renaming && (!InProject(source) || !File.Exists(source))) { throw new InvalidDataException("Incomplete compilation database."); }
                 if (!InProject(source) || !File.Exists(source) || (language == "c") != (Path.GetExtension(source) == ".c"))
                 {
                     continue;
@@ -105,10 +110,16 @@ internal sealed class ClangWorker(string root, string page, SymbolQuery[] defini
                 }
                 if (unit == 0)
                 {
+                    if (Renaming) { throw new InvalidDataException("Unparsed translation unit."); }
                     continue;
                 }
                 try
                 {
+                    if (Renaming)
+                    {
+                        CollectRename(unit, source);
+                        continue;
+                    }
                     foreach (var cursor in Children(clang_getTranslationUnitCursor(unit)))
                     {
                         if (Source(cursor) is null)
@@ -322,6 +333,7 @@ internal sealed class ClangWorker(string root, string page, SymbolQuery[] defini
         };
         string[]? modes = null;
         bool readable = true;
+        bool setter = false;
         if (method)
         {
             int count = clang_Cursor_getNumArguments(cursor);
@@ -332,12 +344,13 @@ internal sealed class ClangWorker(string root, string page, SymbolQuery[] defini
                 {
                     "sunfleck::Node" => ["Sync"], "sunfleck::CancellationToken" => ["Async"], _ => []
                 };
+                setter = count == 1 && modes.Length == 0;
                 value = "command";
             }
             readable = clang_CXXMethod_isStatic(cursor) == 0 && (modes?.Length > 0 || count == 0);
         }
         string access = clang_getCXXAccessSpecifier(cursor) switch { 1 => "public", 2 => "protected", _ => "private" };
-        symbols[id] = new(Name(cursor), Qualified(clang_getCursorSemanticParent(cursor)), method ? "method" : "field",
+        symbols[id] = new(Name(cursor), Qualified(clang_getCursorSemanticParent(cursor)), setter ? "setter" : method ? "method" : "field",
             source, result, clang_getCursorDisplayName(cursor).ToString(), access, !method && clang_isConstQualifiedType(type) == 0,
             modes, value, readable, implementation, method && implementation ? Source(clang_getCanonicalCursor(cursor)) : null);
     }

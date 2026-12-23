@@ -7,10 +7,12 @@ internal sealed record ComponentBinding(string Uri, string Model, string Prefix)
 internal sealed class ComponentBindings
 {
     private static readonly StringComparer Paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-    private readonly Dictionary<(string Namespace, string Name), List<(string Uri, FleckDocument Document, string? Prefix)>> usages = [];
+    private readonly Dictionary<(string Namespace, string Name), List<(string Uri, FleckDocument Document, FleckDocument.Tag Tag)>> usages = [];
+    private readonly Dictionary<string, List<(string Uri, FleckDocument Document)>> imports = new(Paths);
     private readonly Dictionary<(string Namespace, string Name), int> declarations = [];
 
-    internal ComponentBindings(string root, IReadOnlyList<string> files, IEnumerable<(string Uri, FleckDocument Document)> open)
+    internal static IEnumerable<(string Uri, FleckDocument Document)> Sources(string root, IReadOnlyList<string> files,
+        IEnumerable<(string Uri, FleckDocument Document)> open)
     {
         var documents = new Dictionary<string, (string Uri, FleckDocument Document)>(Paths);
         foreach (var (uri, document) in open)
@@ -38,17 +40,33 @@ internal sealed class ComponentBindings
                 // An inaccessible source cannot supply a static context.
             }
         }
-        foreach (var (_, document) in documents.Values)
+        return documents.Values;
+    }
+
+    internal ComponentBindings(string root, IReadOnlyList<string> files, IEnumerable<(string Uri, FleckDocument Document)> open)
+    {
+        var sources = Sources(root, files, open);
+        foreach (var (_, document) in sources)
         {
             if (Declaration(document) is { } declaration)
             {
                 declarations[declaration] = declarations.GetValueOrDefault(declaration) + 1;
             }
         }
-        foreach (var (uri, document) in documents.Values)
+        foreach (var (uri, document) in sources)
         {
             foreach (var tag in document.Tags.Where(tag => !tag.Closing))
             {
+                if (tag.Name == "ResourceDictionary" && tag.Find("Source") is { Closed: true } source &&
+                    RuntimeModels.SourcePath(uri) is { } file && Uri.TryCreate(new Uri(file), source.Value, out var target) && target.IsFile)
+                {
+                    if (!imports.TryGetValue(target.LocalPath, out var consumers))
+                    {
+                        consumers = [];
+                        imports.Add(target.LocalPath, consumers);
+                    }
+                    consumers.Add((uri, document));
+                }
                 if (LanguageCatalog.ComponentKey(tag) is not { } key || !declarations.ContainsKey(key))
                 {
                     continue;
@@ -58,12 +76,12 @@ internal sealed class ComponentBindings
                     sites = [];
                     usages.Add(key, sites);
                 }
-                sites.Add((uri, document, BindingResolver.Context(tag, "")));
+                sites.Add((uri, document, tag));
             }
         }
     }
 
-    private static bool IsProjectFile(string root, string file)
+    internal static bool IsProjectFile(string root, string file)
     {
         var relative = Path.GetRelativePath(root, file);
         if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
@@ -94,7 +112,27 @@ internal sealed class ComponentBindings
             tag.Find("Class") is { Closed: true } type ? (ns.Value, type.Value[(type.Value.LastIndexOf('.') + 1)..]) : null;
     }
 
-    internal ComponentBinding? Resolve(FleckDocument document)
+    internal IEnumerable<(string Uri, FleckDocument Document)> Consumers(string uri)
+    {
+        var visited = new HashSet<string>(Paths);
+        var pending = new Queue<string>();
+        pending.Enqueue(uri);
+        while (pending.TryDequeue(out var current))
+        {
+            if (RuntimeModels.SourcePath(current) is not { } path || !visited.Add(path) || !imports.TryGetValue(path, out var sites))
+            {
+                continue;
+            }
+            foreach (var site in sites)
+            {
+                yield return site;
+                pending.Enqueue(site.Uri);
+            }
+        }
+    }
+
+    internal ComponentBinding? Resolve(FleckDocument document,
+        Func<string, FleckDocument, FleckDocument.Tag, string?>? infer = null)
     {
         var active = new HashSet<(string Namespace, string Name)>();
         var resolved = new Dictionary<(string Namespace, string Name), ComponentBinding?>();
@@ -112,9 +150,10 @@ internal sealed class ComponentBindings
                 return null;
             }
             ComponentBinding? context = null;
-            foreach (var (uri, parent, prefix) in sites)
+            foreach (var (uri, parent, tag) in sites)
             {
-                ComponentBinding? owner = parent.Root?.Name == "Window" && parent.Model is { } model
+                var (type, prefix) = BindingResolver.Scope(tag, "", host => infer?.Invoke(uri, parent, host));
+                ComponentBinding? owner = (type ?? parent.Model) is { } model
                     ? new(uri, model, "") : Declaration(parent) is { } container ? Find(container) : null;
                 if (owner is null || prefix is null)
                 {
@@ -122,7 +161,7 @@ internal sealed class ComponentBindings
                     break;
                 }
                 var candidate = owner with { Prefix = owner.Prefix + prefix };
-                if (context is not null && context != candidate)
+                if (context is not null && (context.Model != candidate.Model || context.Prefix != candidate.Prefix))
                 {
                     context = null;
                     break;

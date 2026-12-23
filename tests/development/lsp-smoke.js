@@ -10,9 +10,14 @@ const { pathToFileURL } = require('node:url');
 
 async function main() {
     const server = path.resolve(process.argv[2]);
+    // Isolate design-time builds from persistent MSBuild nodes that can keep
+    // a temporary project directory open on Windows.
+    process.env.MSBUILDDISABLENODEREUSE = '1';
+    const wslcRoot = process.argv[3] === '--wslc' ? path.resolve(process.argv[4]) : null;
+    const renameOnly = wslcRoot !== null || process.argv[3] === '--rename';
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'sunfleck-models-'));
-    const model = process.argv[3] ? path.resolve(process.argv[3]) : path.join(fixture, 'counter.fleckmodel.json');
-    if (!process.argv[3]) {
+    const model = process.argv[3] && !renameOnly ? path.resolve(process.argv[3]) : path.join(fixture, 'counter.fleckmodel.json');
+    if (!process.argv[3] || renameOnly) {
         fs.writeFileSync(model, JSON.stringify({ version: 1, models: [{
             name: 'CCounter', properties: [{ path: 'Counter.Value', type: 'integer', writable: false,
                 source: { uri: pathToFileURL(path.join(fixture, 'model.h')).href, line: 1, column: 1 } }]
@@ -29,6 +34,13 @@ async function main() {
             source: { uri: pathToFileURL(file).href, line, column } });
         const results = queries.map(q => {
             const symbols = [];
+            if (q.kind === 'type' && q.name === 'Example::Row') {
+                symbols.push(symbol('Row', 'type', 12, 8),
+                    { ...symbol('name', 'field', 13, 5), type: 'sunfleck::ObservableProperty<std::string>', writable: true, implementation: true },
+                    { ...symbol('depth', 'field', 14, 5), type: 'int', implementation: true },
+                    { ...symbol('status', 'method', 15, 5), type: 'std::string', implementation: true },
+                    { ...symbol('setStatus', 'setter', 16, 5), type: 'void' });
+            }
             if (q.kind === 'type' && q.name === 'Desktop' && !project.document.endsWith('vectors.fleck')) {
                 symbols.push(symbol('Desktop', 'type', 5, 8), symbol('act_collapse', 'method', 9, 10), symbol('act_projects', 'method', 10, 10));
                 if (fs.existsSync(alternateHeader)) { symbols.push(symbol('Desktop', 'type', 1, 7, alternateHeader)); }
@@ -110,7 +122,7 @@ async function main() {
             const timeout = setTimeout(() => {
                 waiting.delete(key);
                 reject(new Error(`Timed out waiting for ${key}: ${stderr}`));
-            }, 30000);
+            }, wslcRoot ? 220000 : 30000);
             waiting.set(key, { resolve, reject, timeout, accepts });
         });
     }
@@ -131,12 +143,55 @@ async function main() {
     try {
         const initialized = await request('initialize', {
             capabilities: { textDocument: { completion: { completionItem: { snippetSupport: true } } } },
-            initializationOptions: { trusted: true, libclangPath: broken || process.env.SUNFLECK_TEST_CLANG, symbolBridge: process.env.SUNFLECK_LEGACY === '1' ? undefined :
+            initializationOptions: { trusted: true, libclangPath: broken || process.env.SUNFLECK_TEST_CLANG, modelScopes: renameOnly ? [{
+                    uri: pathToFileURL(wslcRoot || fixture).href, modelFiles: [],
+                    compileCommands: wslcRoot && process.argv[5] ? path.resolve(process.argv[5]) : undefined
+                }] : [],
+                symbolBridge: renameOnly || process.env.SUNFLECK_LEGACY === '1' ? undefined :
                 { version: 1, capabilities: ['type', 'definition', 'typeDefinition', 'hover'] }, modelFiles: [model], language: 'en' }
         });
         assert.equal(initialized.capabilities.positionEncoding, 'utf-16');
         assert.equal(initialized.capabilities.documentFormattingProvider, true);
         send('initialized', {});
+        if (renameOnly) {
+            if (wslcRoot) {
+                await require('./wslc-rename')(wslcRoot, send, request);
+            } else {
+                await require('./rename-smoke')(fixture, send, request);
+            }
+            await request('shutdown', null);
+            const exited = once(child, 'exit');
+            send('exit', null);
+            assert.equal((await exited)[0], 0, stderr);
+            return;
+        }
+        // Resolve the installed SDK exactly as a consumer does. No synthetic fleck.types.json.
+        const workspaceSdk = path.resolve(__dirname, '../../../sdk/local/windows-x64');
+        const sdk = process.env.SUNFLECK_TEST_SDK || (fs.existsSync(workspaceSdk) ? workspaceSdk : null);
+        if (sdk) {
+            const project = path.join(fixture, 'installed-sdk');
+            const file = path.join(project, 'src', 'Views', 'ResourceWorkspace.fleck');
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(path.join(project, 'fleck.project.json'), JSON.stringify({ language: 'cpp', sdk: path.relative(project, sdk) }));
+            const text = '<Window xmlns="urn:sunfleck:v1"><StackPanel><DataGrid Id="main" ItemsSource="{Binding resourceItems}" SelectedItems="{Binding chosen}" RowDepthPath="Level"><DataGrid.Columns><DataGridTextColumn Header="{Binding Title}" Width="{Binding Size, Mode=TwoWay}" Binding="{Binding Name}"/><DataGridTextColumn Header="Status" Width="2*" Binding="{Binding State}"/></DataGrid.Columns></DataGrid><MenuBar/><ToolBar/></StackPanel></Window>';
+            fs.writeFileSync(file, text);
+            const doc = { uri: pathToFileURL(file).href };
+            const source = path.resolve(sdk, 'include/sunfleck/elements.hpp');
+            const lines = fs.readFileSync(source, 'utf8').split(/\r?\n/);
+            const diagnostics = wait('textDocument/publishDiagnostics', p => p.uri === doc.uri && p.version === 1);
+            send('textDocument/didOpen', { textDocument: { ...doc, languageId: 'fleck', version: 1, text } });
+            const issues = (await diagnostics).diagnostics;
+            assert.deepEqual(issues.filter(d => ['property_not_bindable', 'invalid_property_value', 'unknown_attribute'].includes(d.code)), []);
+            for (const name of ['DataGrid', 'ItemsSource', 'SelectedItems', 'RowDepthPath', 'MenuBar', 'ToolBar']) {
+                const hit = await request('textDocument/definition', { textDocument: doc, position: { line: 0, character: text.indexOf(name) + 2 } });
+                assert.ok(hit?.uri, 'Missing installed SDK definition for ' + name);
+                const actual = require('node:url').fileURLToPath(hit.uri);
+                assert.equal(path.relative(source, actual), '', name + ' must go to the selected SDK header');
+                const line = lines[hit.range.start.line];
+                assert.ok(line.includes(name + 'Property') || line.includes('class ' + name + ' '), name + ' points to ' + line);
+            }
+            send('textDocument/didClose', { textDocument: doc });
+        }
         const view = path.join(fixture, 'src', 'Views', 'MainWindow.fleck');
 
         fs.mkdirSync(path.dirname(view), { recursive: true });
@@ -194,6 +249,25 @@ async function main() {
                 await closing;
             }
         }
+        const grid = '<Window xmlns="urn:sunfleck:v1" xmlns:vm="cpp-namespace:Example" Model="Desktop">' +
+            '<DataGrid ItemModel="vm:Row" RowDepthPath="depth"><DataGrid.Columns>' +
+            '<DataGridTextColumn Binding="{Binding name}"/>' +
+            '<DataGridTemplateColumn><DataGridTemplateColumn.CellTemplate><DataTemplate>' +
+            '<TextBox Text="{Binding status, Mode=TwoWay}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>' +
+            '</DataGridTemplateColumn></DataGrid.Columns></DataGrid></Window>';
+        await withPage(fixture, grid, async definition => {
+            for (const [token, line] of [['vm:Row', 11], ['name}', 12], ['depth', 13], ['status,', 14]]) {
+                const location = await definition(token);
+                assert.equal(location?.range.start.line, line, token + JSON.stringify(location));
+            }
+            const at = token => ({ textDocument: { uri: pathToFileURL(path.join(fixture, 'Page.fleck')).href },
+                position: { line: 0, character: grid.indexOf(token) + 1 } });
+            for (const token of ['name}', 'status,']) {
+                const items = await request('textDocument/completion', at(token));
+                assert.ok(items.some(i => i.label === token.slice(0, -1)), JSON.stringify(items));
+                assert.ok(!items.some(i => i.label === 'act_collapse'));
+            }
+        });
         if (process.env.SUNFLECK_TEST_CLANG) {
             for (const project of ['native-a', 'native-b']) {
                 const folder = path.join(fixture, project);
@@ -241,7 +315,7 @@ async function main() {
             await withPage(folder, '<Window xmlns="urn:sunfleck:v1" Model="Example.Reused"><StackPanel>' +
                 '<TextBlock Text="{Binding Count}"/><TextBlock Text="{Binding Caption}"/></StackPanel></Window>', async definition => {
                 for (const project of ['Alpha', 'Beta', 'Alpha']) {
-                    assert.equal((await definition('Reused'))?.uri, pathToFileURL(path.join(folder, project + '.cs')).href);
+                    assert.equal((await definition('Reused'))?.uri, pathToFileURL(path.join(folder, project + '.cs')).href, JSON.stringify(await request('sunfleck/status', {})));
                     assert.equal((await definition('Count'))?.uri, pathToFileURL(path.join(folder, project + '.cs')).href);
                     assert.equal((await definition('Caption'))?.uri, pathToFileURL(path.join(folder, 'dependency', 'Shared.cs')).href);
                     fs.writeFileSync(settings, JSON.stringify({ language: 'csharp', project: (project === 'Alpha' ? 'Beta' : 'Alpha') + '.csproj' }));
@@ -323,6 +397,12 @@ async function main() {
         assert.ok(modes.some(item => item.label === 'Adaptive'));
         const invalid = await changeWindow(windowText.replace('Adaptive', 'UnknownMode'), 4);
         assert.ok(invalid.some(item => item.code === 'invalid_property_value'));
+        const literals = windowText.replace('<Grid/>', '<StackPanel><Switch Value="true"/>' +
+            '<CheckBox Value="false"/><RadioButton Value="0"/><ToggleButton Value="1"/>' +
+            '<Button CommandParameter="007"/></StackPanel>');
+        assert.deepEqual(await changeWindow(literals, 5), []);
+        const wrongValue = await changeWindow(literals.replace('Switch', 'Slider'), 6);
+        assert.ok(wrongValue.some(item => item.code === 'invalid_property_value'));
         const dismissed = wait('textDocument/publishDiagnostics');
         send('textDocument/didClose', { textDocument: windowDoc });
         await dismissed;
@@ -402,7 +482,7 @@ async function main() {
         fs.writeFileSync(cs, [
             'namespace Other { public class Desktop {} }',
             'namespace Example { public partial class Desktop : Base<string> { public Child User => throw new System.Exception(); }',
-            'public partial class Desktop { public int Count => 1; }',
+            'public partial class Desktop { public int Count => 1; public int ReadCount() => Count; public System.Collections.ObjectModel.ObservableCollection<Child> Rows { get; } = new(); }',
             'public class Base<T> { public T Caption { get; set; } }',
             'public class Child : System.ComponentModel.INotifyPropertyChanged { public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged; public string Name => ""; } }'
         ].join('\n'));
@@ -432,6 +512,23 @@ async function main() {
         }
         const nested = await request('textDocument/completion', csAt('Name'));
         assert.ok(nested.some(i => i.label === 'Name'));
+        await withPage(csRoot, '<Window xmlns="urn:sunfleck:v1" xmlns:vm="clr-namespace:Example" Model="vm:Desktop">' +
+            '<DataGrid ItemModel="vm:Child"><DataGrid.Columns>' +
+            '<DataGridTextColumn Header="{Binding Caption}" Binding="{Binding Name}"/>' +
+            '</DataGrid.Columns></DataGrid></Window>', async definition => {
+            assert.equal((await definition('vm:Child')).range.start.line, 4);
+            assert.equal((await definition('Name}')).range.start.line, 4);
+            assert.equal((await definition('Caption}')).range.start.line, 3);
+        });
+        const typed = '<Window xmlns="urn:sunfleck:v1" xmlns:vm="clr-namespace:Example" Model="vm:Desktop">' +
+            '<DataGrid ItemsSource="{Binding Rows}"><DataGrid.Columns>' +
+            '<DataGridTextColumn Header="{Binding Caption}" Binding="{Binding Name}"/>' +
+            '</DataGrid.Columns></DataGrid></Window>';
+        await withPage(csRoot, typed, async definition => {
+            assert.equal((await definition('Rows}')).range.start.line, 2);
+            assert.equal((await definition('Name}'))?.range.start.line, 4, 'Infer ObservableCollection<Child>');
+            assert.equal((await definition('Caption}')).range.start.line, 3);
+        });
         const scoped = '<Window xmlns="urn:sunfleck:v1" Model="Example.Desktop"><StackPanel Id="shell">' +
             '<TextBlock Id="caption" Text="{Binding Caption}"/>' +
             '<TextBlock DataContext="{Binding User}" Text="{Binding Name}"/>' +
@@ -454,9 +551,50 @@ async function main() {
             assert.ok(items.some(i => i.label === property), expression);
             assert.ok((await resolveAt('hover', position)).contents.value.includes(property));
         }
+        const otherPage = path.join(csRoot, 'Other.fleck');
+        fs.writeFileSync(otherPage, csPage.replace('User.Name', 'Caption'));
+        fs.writeFileSync(path.join(csRoot, 'old.fleckmap'), '{"bindings":[{"path":"Caption","line":999}]}');
+        send('workspace/didChangeWatchedFiles', { changes: [{ uri: pathToFileURL(otherPage).href, type: 1 }] });
+        const references = await resolveAt('references', scoped.indexOf('Caption}'));
+        assert.equal(references.length, 3, JSON.stringify(references));
+        assert.equal(references.filter(r => r.uri === csDoc.uri).length, 1);
+        assert.ok(references.every(r => r.range.start.line === 0));
         changeCs(csPage, 3);
+        if (process.env.SUNFLECK_REQUIRE_MSBUILD) {
+            const where = csAt('Count');
+            const prepare = await request('textDocument/prepareRename', where);
+            assert.equal(prepare?.placeholder, 'Count', JSON.stringify(prepare));
+            const rename = newName => request('textDocument/rename', { ...where, newName });
+            const changes = (await rename('Amount')).documentChanges;
+            assert.equal(changes.length, 3, JSON.stringify(changes));
+            const main = changes.find(c => c.textDocument.uri === csDoc.uri);
+            assert.equal(main.textDocument.version, 3);
+            assert.equal(main.edits[0].range.start.character, csPage.indexOf('Count'));
+            assert.equal(changes.find(c => c.textDocument.uri.endsWith('/Other.fleck')).edits.length, 1);
+            const sourceEdits = changes.find(c => c.textDocument.uri.endsWith('/Models.cs')).edits;
+            assert.equal(sourceEdits.length, 2, JSON.stringify(changes));
+            // Roslyn can minimize edits by retaining a common suffix (Count -> Amount).
+            const original = fs.readFileSync(cs, 'utf8');
+            const lines = original.split('\n');
+            for (const {range: { start, end }, newText} of [...sourceEdits].sort((a,b) =>
+                b.range.start.line - a.range.start.line || b.range.start.character - a.range.start.character)) {
+                assert.equal(start.line, end.line);
+                const line = lines[start.line];
+                lines[start.line] = line.slice(0, start.character) + newText + line.slice(end.character);
+            }
+            assert.equal(lines.join('\n'), original.replace(/\bCount\b/g, 'Amount'));
+            assert.ok(changes.filter(c => c.textDocument.uri.endsWith('.fleck')).every(c => c.edits.every(e => e.newText === 'Amount')));
+            assert.ok(fs.readFileSync(cs, 'utf8').includes('int Count'), 'Server must only propose edits');
+            await assert.rejects(rename('Rows'), /conflict/);
+            await assert.rejects(rename('not valid'), /Invalid/);
+            assert.equal((await request('textDocument/prepareRename', csAt('Name}')))?.placeholder, 'Name');
+            send('sunfleck/sourceBuffers', { documents: [{ uri: pathToFileURL(cs).href, text: '\n' + fs.readFileSync(cs, 'utf8') }] });
+            assert.equal(await rename('Amount'), null);
+            send('sunfleck/sourceBuffers', { documents: [] });
+            console.log('Scoped Fleck and C# rename edits and conflict checks passed');
+        }
         const saved = Date.now();
-        fs.writeFileSync(cs, fs.readFileSync(cs, 'utf8').replace('int Count', 'int Total'));
+        fs.writeFileSync(cs, fs.readFileSync(cs, 'utf8').replace(/\bCount\b/g, 'Total'));
         send('workspace/didChangeWatchedFiles', { changes: [{ uri: pathToFileURL(cs).href, type: 2 }] });
         assert.equal(await request('textDocument/definition', csAt('Count')), null);
         const afterSave = await request('sunfleck/status', {});
@@ -465,18 +603,46 @@ async function main() {
         const csClosed = wait('textDocument/publishDiagnostics');
         send('textDocument/didClose', { textDocument: csDoc });
         await csClosed;
+        if (process.env.SUNFLECK_TOOLKIT) {
+            const file = path.resolve(process.env.SUNFLECK_TOOLKIT);
+            const code = path.join(path.dirname(file), 'Program.cs');
+            const original = fs.readFileSync(code, 'utf8');
+            const page = '<Window xmlns="urn:sunfleck:v1" Model="Services.Desktop"><StackPanel>' +
+                '<Button Command="{Binding EditCommand}" CommandParameter="{Binding Selected}"/>' +
+                '<Button Command="{Binding RefreshCommand}"/><TextBlock Text="{Binding Editor.Name}"/></StackPanel></Window>';
+            const textDocument = { uri: pathToFileURL(file).href };
+            send('textDocument/didOpen', { textDocument: { ...textDocument, version: 1, languageId: 'fleck', text: page } });
+            const at = token => ({ textDocument, position: { line: 0, character: page.indexOf(token) + 1 } });
+            const definition = token => request('textDocument/definition', at(token));
+            for (const [token, origin] of [['EditCommand', 'void Edit('], ['RefreshCommand', 'Task RefreshAsync('],
+                ['Selected', 'Service? selected'], ['Name}', 'string name']]) {
+                const location = await definition(token);
+                assert.ok(location?.uri.endsWith('/Program.cs'), token + JSON.stringify(location));
+                assert.ok(original.split('\n')[location.range.start.line].includes(origin), JSON.stringify(location));
+            }
+            const items = await request('textDocument/completion', at('EditCommand'));
+            assert.ok(items.some(i => i.label === 'EditCommand'));
+            const before = await definition('Selected');
+            send('sunfleck/sourceBuffers', { documents: [{ uri: pathToFileURL(code).href, text: '\n' + original }] });
+            assert.equal((await definition('Selected')).range.start.line, before.range.start.line + 1);
+            send('sunfleck/sourceBuffers', { documents: [] });
+            send('textDocument/didClose', { textDocument });
+            console.log('Toolkit generated properties, commands and unsaved edits passed');
+        }
         if (process.env.SUNFLECK_COUNTER_CS) {
             const file = path.resolve(process.env.SUNFLECK_COUNTER_CS);
             const source = fs.readFileSync(file, 'utf8');
             const counter = { uri: pathToFileURL(file).href };
             send('textDocument/didOpen', { textDocument: { ...counter, version: 1, languageId: 'fleck', text: source } });
-            for (const name of ['CounterModel', 'Count,', 'ButtonText', 'CanIncrement', 'IncrementCount', 'Caption']) {
+            // Toolkit properties navigate to the original field, not the generated getter.
+            for (const [name, declaration] of [['CounterModel', 'CounterModel'], ['Count,', 'count'],
+                ['ButtonText', 'buttonText'], ['IncrementCount', 'IncrementCount'], ['Caption', 'Caption']]) {
                 const before = source.slice(0, source.indexOf(name)).split('\n');
                 const location = await request('textDocument/definition', { textDocument: counter,
                     position: { line: before.length - 1, character: before.at(-1).length + 1 } });
                 assert.ok(location?.uri.endsWith('/Program.cs'), name + JSON.stringify(location));
                 const line = fs.readFileSync(path.join(path.dirname(file), 'Program.cs'), 'utf8').split('\n')[location.range.start.line];
-                assert.ok(line.slice(location.range.start.character).startsWith(name.replace(',', '')), name);
+                assert.ok(line.slice(location.range.start.character).startsWith(declaration), name + ' -> ' + line);
             }
             const status = (await request('sunfleck/status', {})).projects.find(p => p.model === 'CounterModel');
             assert.equal(status.backend, 'roslyn', JSON.stringify(status));
@@ -487,7 +653,7 @@ async function main() {
         }
         const uri = pathToFileURL(path.join(fixture, 'sunfleck-lsp-中文.fleck')).href;
         const text = "<Window xmlns='urn:sunfleck:v1' Model='CCounter'><StackPanel><TextBlock Text='🌱'/><TextBlock Text='{Binding Counter.Value}'/></StackPanel></Window>";
-        const published = wait('textDocument/publishDiagnostics');
+        const published = wait('textDocument/publishDiagnostics', p => p.uri === uri);
         send('textDocument/didOpen', { textDocument: { uri, version: 1, languageId: 'fleck', text } });
         assert.deepEqual((await published).diagnostics, []);
         const configured = JSON.parse(fs.readFileSync(model, 'utf8'));
@@ -581,11 +747,14 @@ async function main() {
         const [code] = await exited;
         assert.equal(code, 0, stderr);
     } finally {
-        fs.rmSync(fixture, { recursive: true, force: true });
         child.stdin.end();
-        if (child.exitCode === null) {
+        if (child.exitCode === null && child.signalCode === null) {
+            const stopped = once(child, 'exit');
             child.kill();
+            await stopped;
         }
+        // MSBuild's design-time host can release its project handles just after LSP exit.
+        await fs.promises.rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
 }
 

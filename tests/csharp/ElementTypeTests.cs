@@ -136,6 +136,19 @@ internal static class ElementTypeTests
             Check(completions.Contains("IsChecked") == (target != "ProgressBar") &&
                   completions.Contains("IsPressed") == (target != "ProgressBar"), target + " state completions");
         }
+        foreach (var (markup, supported) in new[]
+        {
+            ("<TextBlock Text=", true),
+            ("<DataGrid><DataGrid.Columns><DataGridTextColumn Header=", true),
+            ("<DataGrid><DataGrid.Columns><DataGridTemplateColumn Width=", true),
+            ("<DataGrid ItemsSource=", false)
+        })
+        {
+            var prefix = "<Window xmlns='urn:sunfleck:v1'>" + markup + "'{Dyn";
+            var offered = LanguageFeatures.Complete(catalog, new FleckDocument(prefix), prefix.Length)
+                .Any(item => item?["label"]?.GetValue<string>() == "DynamicResource");
+            Check(offered == supported, markup + " DynamicResource completion");
+        }
         const string statePrefix = "<Window xmlns='urn:sunfleck:v1'><DataGrid><DataGrid.RowTemplate><Grid><Border Visibility='{TemplateBinding Is";
         var states = LanguageFeatures.Complete(catalog, new FleckDocument(statePrefix), statePrefix.Length)
             .Select(entry => entry?["label"]?.GetValue<string>()).ToArray();
@@ -205,7 +218,7 @@ internal static class ElementTypeTests
                   !schemaText.Contains("\"" + name + "\"", StringComparison.Ordinal),
                 name + " is absent from the managed SDK and native schema");
         }
-        var lines = File.ReadAllLines(BuiltInElementTypes.SourceFile);
+        var lines = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "types", "Elements.cs"));
         Check(BuiltInElementTypes.All.Count == nativeSchema["elements"]!.AsArray().Count + nativeSchema["documents"]!.AsArray().Count + nativeSchema["templateElements"]!["elements"]!.AsArray().Count, "Every native tag has a code type");
         foreach (var type in BuiltInElementTypes.All) {
             Check(typeof(FrameworkElement).IsAssignableFrom(type.Type), type.Name + " base type");
@@ -273,6 +286,40 @@ internal static class ElementTypeTests
         foreach (var text in new[] { "Window", "ui:TextBox", "Text=" }) {
             var definition = LanguageFeatures.Definition(catalog, builtIn, builtIn.Text.IndexOf(text, StringComparison.Ordinal) + 1);
             Check(definition?["uri"]?.GetValue<string>().EndsWith("Elements.cs", StringComparison.Ordinal) == true, "Built-in F12: " + text);
+        }
+        using (var gridApp = new App(Renderer.Software, headless: true)) {
+            using var item = gridApp.CreatePropertyModel().Add("Name", () => "Child");
+            using var rows = gridApp.CreatePropertyModel();
+            using var chosen = gridApp.CreatePropertyModel();
+            rows.EnableTextCollection();
+            chosen.EnableTextCollection();
+            rows.SpliceModels(0, 0, ("A", item));
+            int width = 128;
+            using var context = gridApp.CreatePropertyModel().Add("Rows", () => rows).Add("Chosen", () => chosen)
+                .Add("Title", () => "Name").Add("Size", () => width, value => width = value);
+            gridApp.LoadFleck("""
+                <Window xmlns="urn:sunfleck:v1">
+                  <DataGrid Id="grid" ItemsSource="{Binding Rows}" SelectionMode="Multiple" SelectedItems="{Binding Chosen}">
+                    <DataGrid.Columns>
+                      <DataGridTextColumn Header="{Binding Title}" Width="{Binding Size, Mode=TwoWay}" Binding="{Binding Name}"/>
+                    </DataGrid.Columns>
+                  </DataGrid>
+                </Window>
+                """, context);
+            gridApp.OpenWindow();
+            gridApp.Poll(0);
+            var grid = gridApp.FindFleckNode("grid");
+            var events = new List<GridChange>();
+            grid.OnGridChanged(e => events.Add(e.Change));
+            grid.SetColumnHeader(0, "Updated");
+            grid.SetColumnWidth(0, 180);
+            grid.SortColumn(0);
+            grid.SetSelectedItems(rows.GetItem(0).Item1);
+            gridApp.Poll(0);
+            Check(width == 180 && grid.ColumnWidth(0) == 180, "TwoWay column width");
+            Check(chosen.ItemCount == 1 && grid.SelectedItems().Single() == rows.GetItem(0).Item1, "TwoWay selected collection");
+            Check(events.SequenceEqual(new[] { GridChange.ColumnWidthChanged, GridChange.SortChanged, GridChange.SelectionChanged }), "Managed grid events");
+            grid.OnGridChanged(null);
         }
         using (var app = new App(Renderer.Software, headless: true)) {
             var box = new TextBox(app) { Text = "typed" };
@@ -384,13 +431,18 @@ internal static class ElementTypeTests
         try {
             // Switch languages in one catalog, as a multi-root editor does.
             // Every tag/property in each generated map must point to its own declaration.
-            var repository = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(BuiltInElementTypes.SourceFile)!, "../.."));
+            var sdkMaps = Path.Combine(AppContext.BaseDirectory, "share", "sunfleck", "types");
             var sdk = Path.Combine(directory, "sdk");
             Directory.CreateDirectory(sdk);
             var navigationCard = Path.Combine(directory, "NavigationCard.fleck");
             File.WriteAllText(navigationCard, "<UserControl xmlns='urn:sunfleck:v1' Namespace='urn:navigation' Class='Navigation.Card'><TextBlock/></UserControl>");
-            foreach (var language in new[] { "c", "cpp", "csharp", "c" }) {
-                var manifestFile = Path.Combine(repository, "bindings", "types", language + ".json");
+            foreach (var (language, installed) in new[] {
+                ("c", true), ("cpp", true), ("csharp", true),
+                ("c", false), ("cpp", false), ("csharp", false), ("c", false)
+            }) {
+                var mapDirectory = installed ? Path.Combine(sdk, "share", "sunfleck", "types") : sdk;
+                Directory.CreateDirectory(mapDirectory);
+                var manifestFile = Path.Combine(sdkMaps, language + ".json");
                 var manifest = JsonNode.Parse(File.ReadAllText(manifestFile))!;
                 string source = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(manifestFile)!, manifest["source"]!.GetValue<string>()));
                 var sourceLines = File.ReadAllLines(source);
@@ -407,17 +459,24 @@ internal static class ElementTypeTests
                         }
                     }
                 }
-                manifest["source"] = Path.GetFileName(source);
+                manifest["source"] = Path.GetRelativePath(mapDirectory, Path.Combine(sdk, Path.GetFileName(source)));
                 File.Copy(source, Path.Combine(sdk, Path.GetFileName(source)), true);
                 foreach (var attribute in manifest["componentAttributes"]!.AsArray()) {
                     string file = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(manifestFile)!, attribute!["source"]!.GetValue<string>()));
                     Check(File.ReadAllLines(file)[attribute["line"]!.GetValue<int>() - 1].Contains(attribute["name"]!.GetValue<string>() + "Property"), "Component base declaration source map");
                     File.Copy(file, Path.Combine(sdk, Path.GetFileName(file)), true);
-                    attribute["source"] = Path.GetFileName(file);
+                    attribute["source"] = Path.GetRelativePath(mapDirectory, Path.Combine(sdk, Path.GetFileName(file)));
                 }
-                File.WriteAllText(Path.Combine(sdk, "fleck.types.json"), manifest.ToJsonString());
+                File.WriteAllText(Path.Combine(mapDirectory, installed ? language + ".json" : "fleck.types.json"), manifest.ToJsonString());
                 File.WriteAllText(Path.Combine(directory, "fleck.project.json"), new JsonObject { ["language"] = language, ["sdk"] = "sdk" }.ToJsonString());
                 catalog.LoadComponents(RuntimeModels.SourceUri(Path.Combine(directory, "main.fleck")));
+                var gridPage = new FleckDocument("<Window xmlns='urn:sunfleck:v1'><DataGrid ItemsSource='{Binding resourceItems}'/></Window>");
+                foreach (var token in new[] { "DataGrid", "ItemsSource" }) {
+                    var target = LanguageFeatures.Definition(catalog, gridPage, gridPage.Text.IndexOf(token, StringComparison.Ordinal) + 2);
+                    Check(target?["uri"]?.GetValue<string>() == RuntimeModels.SourceUri(Path.Combine(sdk, Path.GetFileName(source))) &&
+                          sourceLines[target!["range"]!["start"]!["line"]!.GetValue<int>()].Contains(token == "DataGrid" ? token : token + "Property"),
+                          $"Grid F12: {language} installed={installed} {token}");
+                }
                 foreach (var text in new[] { "Window", "ui:TextBox", "Text=" }) {
                     var definition = LanguageFeatures.Definition(catalog, builtIn, builtIn.Text.IndexOf(text, StringComparison.Ordinal) + 1);
                     Check(definition?["uri"]?.GetValue<string>() == RuntimeModels.SourceUri(Path.Combine(sdk, Path.GetFileName(source))), "Language-specific SDK definition: " + language + " " + text);
@@ -429,6 +488,18 @@ internal static class ElementTypeTests
                     string file = RuntimeModels.SourcePath(definition!["uri"]!.GetValue<string>())!;
                     int line = definition["range"]!["start"]!["line"]!.GetValue<int>();
                     Check(file.StartsWith(sdk, StringComparison.OrdinalIgnoreCase) && File.ReadAllLines(file)[line].Contains(name + "Property"), "Common property stays in selected language SDK");
+                }
+                if (installed && language == "cpp") {
+                    var gridProperties = manifest["types"]!.AsArray().Single(t => t!["name"]!.GetValue<string>() == "DataGrid")!["properties"]!.AsArray();
+                    gridProperties.Add(new JsonObject { ["name"] = "FutureColumnOption", ["line"] = 1 });
+                    gridProperties.Remove(gridProperties.Single(p => p!["name"]!.GetValue<string>() == "SelectedItems"));
+                    File.WriteAllText(Path.Combine(mapDirectory, "cpp.json"), manifest.ToJsonString());
+                    catalog.LoadComponents(RuntimeModels.SourceUri(Path.Combine(directory, "main.fleck")));
+                    var mixed = new FleckDocument("<Window xmlns='urn:sunfleck:v1'><StackPanel><DataGrid ItemsSource='{Binding Rows}' SelectedItems='{Binding Selection}'/><MenuBar/><ToolBar/></StackPanel></Window>");
+                    foreach (var token in new[] { "DataGrid", "ItemsSource", "SelectedItems", "MenuBar", "ToolBar" }) {
+                        var target = LanguageFeatures.Definition(catalog, mixed, mixed.Text.IndexOf(token, StringComparison.Ordinal)+2);
+                        Check((target is null) == (token == "SelectedItems"), "Independent SDK/editor declaration versions: " + token);
+                    }
                 }
                 var component = custom.Tags.Single(t => t.Name == "c:Card");
                 Check(catalog.Attribute(custom, component, "DataContext")?["binding"]?.GetValue<bool>() == true, "DataContext remains bindable");

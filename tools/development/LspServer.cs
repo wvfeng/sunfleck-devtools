@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 
 namespace Sunfleck.Development;
 
-internal sealed class LspServer(Stream input, Stream output)
+internal sealed partial class LspServer(Stream input, Stream output)
 {
     private readonly LanguageCatalog catalog = new();
     private readonly List<(string Prefix, LanguageCatalog Catalog, string? Database)> scopes = [];
@@ -39,10 +39,12 @@ internal sealed class LspServer(Stream input, Stream output)
             scopes.Add((ModelPath(scope["uri"]!.GetValue<string>()).TrimEnd('/') + "/", scoped, scope["compileCommands"]?.ToString()));
         }
     }
+    private static readonly StringComparer Paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private Dictionary<string,string> sourceBuffers = new(Paths);
     private readonly Dictionary<string, (FleckDocument Document, int Version)> documents = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ComponentBindings> componentBindings = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-    private readonly Dictionary<string, ProjectSymbolIndex> documentIndexes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<ProjectSymbolIndex>> documentIndexes = new(StringComparer.Ordinal);
     private int componentRevision;
     private bool shutdown;
     private bool snippets;
@@ -166,7 +168,7 @@ internal sealed class LspServer(Stream input, Stream output)
             var result = JsonNode.Parse("""
                 {"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},
                 "completionProvider":{"triggerCharacters":["<"," ","=","\"","'","{",".",",","/"]},
-                "hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"documentFormattingProvider":true,
+                "hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"documentSymbolProvider":true,"documentFormattingProvider":true,
                 "semanticTokensProvider":{"legend":{"tokenTypes":["type","property","string"],"tokenModifiers":[]},"full":true},
                 "documentOnTypeFormattingProvider":{"firstTriggerCharacter":">"}},
                 "serverInfo":{"name":"Sunfleck Fleck Language Server"}}
@@ -193,6 +195,22 @@ internal sealed class LspServer(Stream input, Stream output)
             var settings = parameters?["settings"]?["sunfleck"] ?? parameters?["settings"];
             Invalidate();
             ConfigureModels(settings);
+            PublishAll();
+            return null;
+        }
+        if (method == "sunfleck/sourceBuffers")
+        {
+            var next = new Dictionary<string,string>(Paths);
+            foreach (var buffer in parameters?["documents"]?.AsArray() ?? [])
+            {
+                if (RuntimeModels.SourcePath(buffer!["uri"]!.ToString()) is { } file &&
+                    (file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || RenameFiles.Native(file)))
+                {
+                    next[file] = buffer["text"]!.ToString();
+                }
+            }
+            sourceBuffers = next;
+            Invalidate();
             PublishAll();
             return null;
         }
@@ -358,8 +376,22 @@ internal sealed class LspServer(Stream input, Stream output)
         var activeCatalog = PrepareCatalog(uri, document);
         var inherited = activeCatalog.InheritedBinding;
         int revision = componentRevision;
-        var target = BindingResolver.Target(document, offset);
-        var entry = StartIndex(uri, document, activeCatalog);
+        var target = BindingResolver.Target(document, offset, activeCatalog);
+        if (method is "textDocument/prepareRename" or "textDocument/rename")
+        {
+            if (target is not { Model: false } property)
+            {
+                return null;
+            }
+            string? newName = method == "textDocument/rename"
+                ? parameters["newName"]?.GetValue<string>() ?? throw new ArgumentException("Missing new name.") : null;
+            return await Rename(uri, document, activeCatalog, property, offset, newName, token);
+        }
+        if (method == "textDocument/references")
+        {
+            return target is { } binding ? References(uri, document, activeCatalog, binding, token) : new JsonArray();
+        }
+        var entry = StartIndex(uri, document, activeCatalog, target?.Type);
         if (entry is { } pending && target is { } point && method is "textDocument/definition" or "textDocument/completion" or "textDocument/hover")
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, generationToken.Token);
@@ -368,8 +400,8 @@ internal sealed class LspServer(Stream input, Stream output)
             CheckCurrent();
             activeCatalog = PrepareCatalog(uri, document);
             activeCatalog.Index = index;
-            string path = inherited?.Prefix + point.Path;
-            var exported = activeCatalog.Model(activeCatalog.ModelName(document)).Data;
+            string path = point.Type is null ? inherited?.Prefix + point.Path : point.Path;
+            var exported = activeCatalog.Model(point.Type ?? activeCatalog.ModelName(document)).Data;
             if (exported?["sourceOnly"] is not null)
             {
                 exported = null;
@@ -421,7 +453,6 @@ internal sealed class LspServer(Stream input, Stream output)
                 }
             }
         }
-        activeCatalog.Index = entry?.Index;
         return method switch
         {
             "textDocument/completion" => LanguageFeatures.Complete(activeCatalog, document, offset, snippets, uri),
@@ -432,9 +463,72 @@ internal sealed class LspServer(Stream input, Stream output)
         };
     }
 
+    // Scan current source snapshots. A .fleckmap describes an earlier build and
+    // cannot establish either a live location or a model scope after edits.
+    private JsonArray References(string uri, FleckDocument document, LanguageCatalog active,
+        (string Path, bool Model, string? Type) target, CancellationToken token,
+        string? projectRoot = null, IReadOnlyList<string>? projectFiles = null)
+    {
+        var result = new JsonArray();
+        var model = target.Type ?? active.ModelName(document);
+        if (model is null) { return result; }
+        var path = target.Type is null ? active.InheritedBinding?.Prefix + target.Path : target.Path;
+        var open = documents.Select(pair => (pair.Key, pair.Value.Document));
+        var root = projectRoot ?? active.ProjectDirectory;
+        var files = projectFiles ?? active.ProjectFiles;
+        var sources = root is null ? [(uri, document)] : ComponentBindings.Sources(root, files, open);
+        var contexts = root is null ? null : new ComponentBindings(root, files, open);
+        var previous = active.InheritedBinding;
+        try
+        {
+            foreach (var (file, page) in sources)
+            {
+                token.ThrowIfCancellationRequested();
+                active.InheritedBinding = contexts?.Resolve(page, (_, parent, host) => active.CollectionElement(parent, host));
+                foreach (var tag in page.Tags.Where(tag => !tag.Closing))
+                {
+                    foreach (var attribute in tag.Attributes)
+                    {
+                        if (target.Model)
+                        {
+                            if (FleckDocument.IsDeclaration(tag, attribute.Name) &&
+                                FleckDocument.ResolveModel(tag, attribute.Name) == model)
+                            {
+                                Add(attribute.ValueStart, attribute.Value.Length);
+                            }
+                            continue;
+                        }
+                        if (LanguageFeatures.Binding(attribute, tag) is not { } parts ||
+                            parts.Any(p => p.Name is "ElementName" or "RelativeSource") ||
+                            active.BindingModelName(page, tag, attribute.Name) != model ||
+                            active.BindingPrefix(page, tag, attribute.Name) is not { } prefix)
+                        {
+                            continue;
+                        }
+                        foreach (var part in parts.Where(p => p.Name == "Path"))
+                        {
+                            var full = prefix + part.Value;
+                            if (path.Length > prefix.Length && (full == path || full.StartsWith(path + ".", StringComparison.Ordinal)))
+                            {
+                                int start = Math.Max(prefix.Length, path.LastIndexOf('.') + 1);
+                                Add(part.Start + start - prefix.Length, path.Length - start);
+                            }
+                        }
+                    }
+                }
+                void Add(int start, int length)
+                {
+                    result.Add(new JsonObject { ["uri"] = file, ["range"] = page.Range(start, start + length) });
+                }
+            }
+        }
+        finally { active.InheritedBinding = previous; }
+        return result;
+    }
+
     // Only an absent Model can use the C registration inferred from the filename.
     private static string? IndexName(string uri, FleckDocument document) =>
-        document.Window is not { } window ? null : window.Find("Model") is null
+        document.Window is { } window && window.Find("Model") is null
             ? Path.GetFileNameWithoutExtension(RuntimeModels.SourcePath(uri)) : document.Model;
 
     private LanguageCatalog PrepareCatalog(string uri, FleckDocument document)
@@ -442,14 +536,65 @@ internal sealed class LspServer(Stream input, Stream output)
         var active = CatalogFor(uri);
         active.LoadComponents(uri);
         active.InheritedBinding = null;
-        if (ComponentBindings.Declaration(document) is not null && active.ProjectDirectory is { } root)
+        active.Index = null;
+        active.ScopedIndexes.Clear();
+        active.ResourceModels.Clear();
+        void IndexModel(string source, FleckDocument parent, string name)
+        {
+            if (StartIndex(source, parent, active, name) is { } scoped)
+            {
+                active.ScopedIndexes[name] = scoped.Index;
+            }
+        }
+        string? Infer(string source, FleckDocument parent, FleckDocument.Tag host)
+        {
+            if (parent.Model is { } model)
+            {
+                IndexModel(source, parent, model);
+            }
+            var owner = BindingResolver.Scope(host, "ItemsSource", outer => Infer(source, parent, outer)).Model;
+            if (owner is not null)
+            {
+                IndexModel(source, parent, owner);
+            }
+            return active.CollectionElement(parent, host);
+        }
+        if (active.ProjectDirectory is { } root && (document.Root?.Name == "ResourceDictionary" ||
+            document.Root?.Find("Model") is null && ComponentBindings.Declaration(document) is not null))
         {
             if (!componentBindings.TryGetValue(root, out var bindings))
             {
                 bindings = new(root, active.ProjectFiles, documents.Select(pair => (pair.Key, pair.Value.Document)));
                 componentBindings.Add(root, bindings);
             }
-            active.InheritedBinding = bindings.Resolve(document);
+            active.InheritedBinding = bindings.Resolve(document, Infer);
+            if (document.Root?.Name == "ResourceDictionary")
+            {
+                foreach (var (source, parent) in bindings.Consumers(uri))
+                {
+                    foreach (var host in parent.Tags.Where(tag => !tag.Closing && FleckDocument.IsCollection(tag.Name)))
+                    {
+                        var candidate = host.Find("ItemModel") is null ? Infer(source, parent, host) : FleckDocument.ResolveModel(host, "ItemModel");
+                        if (candidate is null)
+                        {
+                            continue;
+                        }
+                        var key = candidate.Split('.', ':').Last();
+                        active.ResourceModels[key] = active.ResourceModels.TryGetValue(key, out var old) && old != candidate ? null : candidate;
+                        IndexModel(source, parent, candidate);
+                    }
+                }
+            }
+        }
+        active.Index = StartIndex(uri, document, active)?.Index;
+        var inferred = document.Tags.Where(tag => !tag.Closing && FleckDocument.IsCollection(tag.Name) &&
+            tag.Find("ItemsSource") is not null).Select(tag => active.CollectionElement(document, tag));
+        foreach (var name in document.Models().Select(m => m.Model).Concat(inferred).OfType<string>().Distinct())
+        {
+            if (StartIndex(uri, document, active, name) is { } scoped)
+            {
+                active.ScopedIndexes[name] = scoped.Index;
+            }
         }
         return active;
     }
@@ -473,7 +618,7 @@ internal sealed class LspServer(Stream input, Stream output)
 
     private void PruneIndexes()
     {
-        var used = documentIndexes.Values.ToHashSet();
+        var used = documentIndexes.Values.SelectMany(set => set).ToHashSet();
         foreach (var (key, entry) in indexes.ToArray())
         {
             if (!used.Contains(entry.Index))
@@ -483,10 +628,10 @@ internal sealed class LspServer(Stream input, Stream output)
         }
     }
 
-    private (ProjectSymbolIndex Index, Task Load)? StartIndex(string uri, FleckDocument document, LanguageCatalog active)
+    private (ProjectSymbolIndex Index, Task Load)? StartIndex(string uri, FleckDocument document, LanguageCatalog active, string? scopedName = null)
     {
-        var source = active.InheritedBinding?.Uri ?? uri;
-        string? name = active.InheritedBinding?.Model ?? IndexName(uri, document);
+        var source = scopedName is null ? active.InheritedBinding?.Uri ?? uri : uri;
+        string? name = scopedName ?? active.InheritedBinding?.Model ?? IndexName(uri, document);
         if (string.IsNullOrEmpty(name))
         {
             return null;
@@ -512,7 +657,7 @@ internal sealed class LspServer(Stream input, Stream output)
             Notify("window/logMessage", new JsonObject { ["type"] = 2, ["message"] = error.Message });
         }
         var language = settings?["language"]?.ToString() ?? (name.Contains('.') || active.ProjectFiles.Any(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) ? "csharp" : "cpp");
-        if (active.ModelName(document) is null && language != "c")
+        if (scopedName is null && active.ModelName(document) is null && language != "c")
         {
             return null;
         }
@@ -520,7 +665,9 @@ internal sealed class LspServer(Stream input, Stream output)
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         ILanguageSymbolProvider? provider = language switch
         {
-            "csharp" => new RoslynSymbols(active.ProjectFiles, projectTrusted),
+            "csharp" => indexes.Values.Select(value => value.Index).FirstOrDefault(index =>
+                index.Project.Language == "csharp" && index.Project.Document == source)?.Provider ??
+                new RoslynSymbols(active.ProjectFiles, projectTrusted, sourceBuffers),
             "cpp" or "c" => new NativeSymbols(bridge, libclang, projectTrusted),
             _ => null
         };
@@ -551,7 +698,7 @@ internal sealed class LspServer(Stream input, Stream output)
             {
                 foreach (var (uri, selected) in documentIndexes.ToArray())
                 {
-                    if (ReferenceEquals(selected, index))
+                    if (selected.Contains(index))
                     {
                         Publish(uri);
                     }
@@ -583,15 +730,12 @@ internal sealed class LspServer(Stream input, Stream output)
     {
         var (document, version) = documents[uri];
         var activeCatalog = PrepareCatalog(uri, document);
-        activeCatalog.Index = StartIndex(uri, document, activeCatalog)?.Index;
+        var selected = activeCatalog.ScopedIndexes.Values.ToHashSet();
         if (activeCatalog.Index is { } index)
         {
-            documentIndexes[uri] = index;
+            selected.Add(index);
         }
-        else
-        {
-            documentIndexes.Remove(uri);
-        }
+        documentIndexes[uri] = selected;
         Notify("textDocument/publishDiagnostics", new JsonObject
         {
             ["uri"] = uri, ["version"] = version, ["diagnostics"] = LanguageFeatures.Diagnostics(activeCatalog, document, uri)

@@ -17,7 +17,7 @@ dotnet Sunfleck.Tests.dll --inspector-stress
 
 ## 其他测试入口
 
-所有命令从仓库根目录执行。依赖和基础构建见 [构建与测试](../../../core/docs/building.md)，当前验证范围见 [验证与复现](../../../core/docs/validation.md)。桌面运行时调试使用 Named Pipe，Web 检查器通过本机 HTTP 连接。测试结果和截图可单独保存。
+所有命令从仓库根目录执行。依赖和基础构建见 [构建与测试](https://github.com/wvfeng/sunfleck-core/blob/v1.2.0/docs/building.md)，当前验证范围见 [验证与复现](https://github.com/wvfeng/sunfleck-core/blob/v1.2.0/docs/validation.md)。桌面运行时调试使用 Named Pipe，Web 检查器通过本机 HTTP 连接。测试结果和截图可单独保存。
 
 ## Web 检查器回归
 
@@ -103,11 +103,11 @@ Pipe 宿主默认加载扩展源码及 `out/windows-dev/service`，可用 `-Exte
 
 [vscode-acceptance.ps1](vscode-acceptance.ps1) 保留 `base`、`diagnostics`、`formatting`、`model-switch`、`multi-root`、`folder-task` 六个默认组，另提供 `editing`、`unicode`、`f12`、`components` 和各语言的 `demo-*` 可选组。诊断与对象树使用内存 Pipe 夹具，其余语言查询通过真实 VS Code API 进入随包服务。
 
-在 Windows 上使用 PowerShell 7、Node、VS Code 和 .NET。从 DevTools 根目录运行，按实际构建目录调整下面的路径。`base`、`model-switch`、`multi-root`、`f12` 使用 [开发工具构建](../../../core/docs/building.md#开发工具构建) 导出的 Counter 模型。`model-switch` 还会在切换模型配置后重启语言服务，检查定义位置、枚举补全和冲突诊断。
+在 Windows 上使用 PowerShell 7、Node、VS Code 和 .NET。从 DevTools 根目录运行，按实际构建目录调整下面的路径。`base`、`model-switch`、`multi-root`、`f12` 使用 [开发工具构建](https://github.com/wvfeng/sunfleck-core/blob/v1.2.0/docs/building.md#开发工具构建) 导出的 Counter 模型。`model-switch` 还会在切换模型配置后重启语言服务，检查定义位置、枚举补全和冲突诊断。
 
 ```powershell
 $test = './tests/development/vscode-acceptance.ps1'
-$package = '../core/out/1.1.0/Sunfleck-VSCode-1.1.0-win-x64.vsix'
+$package = 'out/1.2.0/Sunfleck-VSCode-win-x64.vsix'
 $models = @{
     BuildDirectory = '../core/out/templates-v2'
     CSharpModel = '../core/out/check-110/counter/CounterFleck.fleckmodel.json'

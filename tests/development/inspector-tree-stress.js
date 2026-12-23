@@ -47,8 +47,21 @@ async function run() {
         await page.locator('[data-id=tag9999][aria-selected=true]').waitFor();
         await publish(10);
         assert.equal(await page.locator('.row').count(), 11);
+        await page.setViewportSize({ width: 210, height: 180 });
+        await page.evaluate(() => {
+            const rows = [{ id: 'deep', depth: 9, label: 'TextBlock', description: 'DataGridRow / ResourceWorkspace / Description', locatable: true }];
+            window.dispatchEvent(new MessageEvent('message', { data: { type: 'tree', rows } }));
+            window.scrollTo(document.documentElement.scrollWidth, 0);
+        });
+        await page.waitForFunction(() => window.scrollX > 0);
+        assert.ok(await page.locator('.detail').evaluate(el => el.clientWidth >= el.scrollWidth));
+        assert.ok(await page.locator('.locate').evaluate(el => el.getBoundingClientRect().right <= document.documentElement.clientWidth));
+        await page.locator('.locate').click();
+        assert.ok(await page.evaluate(() => window.scrollX > 0 && window.messages.some(m => m.type === 'locate' && m.id === 'deep')));
+        await page.setViewportSize({ width: 1000, height: 600 });
+        await page.waitForFunction(() => document.documentElement.scrollWidth === document.documentElement.clientWidth);
         assert.deepEqual(errors, []);
-        console.log('10,000 tags: keyboard, scroll, reveal, refresh, shrink and DOM size passed.');
+        console.log('10,000 tags: keyboard, scroll, reveal, refresh, shrink, DOM size and horizontal scrolling passed.');
     } finally {
         await browser.close();
     }

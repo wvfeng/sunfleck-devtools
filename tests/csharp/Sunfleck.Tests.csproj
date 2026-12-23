@@ -12,6 +12,11 @@
     <Content Include="$(SunfleckTestFont)" Link="font-fixture.ttf" CopyToOutputDirectory="PreserveNewest" Condition="'$(SunfleckTestFont)' != ''" />
     <Compile Include="../../editors/visualstudio/FleckModelDiscovery.cs" Link="FleckModelDiscovery.cs" />
     <ProjectReference Include="../../tools/development/Sunfleck.Development.csproj" />
+    <!-- Keep the installed maps and their relative source paths together after relocation. -->
+    <Content Include="$(SunfleckSdkRoot)/share/sunfleck/types/*.json;$(SunfleckSdkRoot)/share/sunfleck/types/Elements.cs;$(SunfleckSdkRoot)/share/sunfleck/types/Components.cs"
+             Link="share/sunfleck/types/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(SunfleckSdkRoot)/include/sunfleck/elements.h;$(SunfleckSdkRoot)/include/sunfleck/elements.hpp;$(SunfleckSdkRoot)/include/sunfleck/component_attributes.h;$(SunfleckSdkRoot)/include/sunfleck/components.hpp"
+             Link="include/sunfleck/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Import Project="$(SunfleckSdkRoot)/share/sunfleck/Sunfleck.props"
           Condition="'$(SunfleckSdkRoot)' != '' and Exists('$(SunfleckSdkRoot)/share/sunfleck/Sunfleck.props')" />

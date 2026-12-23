@@ -4,12 +4,14 @@ param(
     [ValidateSet('vc', 'folder')][string]$Mode = 'vc',
     [string]$Fixture,
     [switch]$ExpectUnavailable,
+    [switch]$Scoped,
     [switch]$TrustFixture,
     [string]$LibclangPath,
     [string]$ReportName
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/../..")
+if (!$Fixture -and $Scoped) { $Fixture = "$root/out/semantic/vs-scopes" }
 if (!$Fixture) { $Fixture = "$root/out/semantic/vs-semantics" }
 $Fixture = [IO.Path]::GetFullPath($Fixture)
 if (!$Fixture.StartsWith("$root\out\semantic\", [StringComparison]::OrdinalIgnoreCase)) {
@@ -40,6 +42,9 @@ struct Desktop {
     int Count;
     void Run();
 };
+struct Row {
+    int RowValue;
+};
 }
 '@ | Set-Content "$Fixture/Desktop.h" -Encoding ascii
     @'
@@ -54,13 +59,20 @@ void Example::Desktop::Run() {}
     if ($LASTEXITCODE) { throw 'CMake fixture generation failed.' }
 }
 $page = '<Window xmlns="urn:sunfleck:v1" xmlns:vm="cpp-namespace:Example" Model="vm:Desktop"><StackPanel><TextBlock Text="{Binding Count}"/><Button Command="{Binding Run}"/><TextBlock Text="{Binding Missing}"/></StackPanel></Window>'
+if ($Scoped) {
+    $page = $page.Replace('</StackPanel>', '<DataGrid ItemModel="vm:Row"><DataGrid.Columns><DataGridTextColumn Header="V" Binding="{Binding RowValue}"/></DataGrid.Columns></DataGrid></StackPanel>')
+}
 [IO.File]::WriteAllText("$Fixture/Page.fleck", $page)
 $previousTrust = [Environment]::GetEnvironmentVariable('SUNFLECK_TRUSTED_PROJECTS', 'User')
 $previousClang = [Environment]::GetEnvironmentVariable('SUNFLECK_LIBCLANG_PATH', 'User')
 try {
     if ($TrustFixture) {
-        # Only the generated fixture is temporarily trusted. Restore the exact user value below.
-        [Environment]::SetEnvironmentVariable('SUNFLECK_TRUSTED_PROJECTS', (($previousTrust, $Fixture | Where-Object { $_ }) -join ';'), 'User')
+        # The server matches exact project roots. Restore the original value in finally.
+        $roots = @($previousTrust, $Fixture)
+        if ($Scoped -and $env:SUNFLECK_TOOLKIT) {
+            $roots += Join-Path $Fixture 'toolkit'
+        }
+        [Environment]::SetEnvironmentVariable('SUNFLECK_TRUSTED_PROJECTS', (($roots | Where-Object { $_ }) -join ';'), 'User')
     }
     if ($PSBoundParameters.ContainsKey('LibclangPath')) {
         [Environment]::SetEnvironmentVariable('SUNFLECK_LIBCLANG_PATH', $LibclangPath, 'User')
@@ -75,15 +87,20 @@ try {
     $window.Activate()
     $document = $dte.ActiveDocument
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    foreach ($target in @(
+    $targets = @(
         @{name='Desktop';token='vm:Desktop';file='Desktop.h';line=2},
         @{name='Count';token='Count}';file='Desktop.h';line=3},
         @{name='Run';token='Run}';file='Desktop.cpp';line=2}
-    )) {
+    )
+    if ($Scoped) {
+        $targets += @{name='Row';token='vm:Row';file='Desktop.h';line=6}
+        $targets += @{name='RowValue';token='RowValue}';file='Desktop.h';line=7}
+    }
+    foreach ($target in $targets) {
         $dte.ItemOperations.OpenFile("$Fixture/Page.fleck").Activate()
         $document = $dte.ActiveDocument
         $offset = $page.IndexOf($target.token) + 1
-        if ($target.name -eq 'Desktop') { $offset += 3 }
+        if ($target.token.StartsWith('vm:')) { $offset += 3 }
         $document.Selection.MoveToLineAndOffset(1,$offset)
         $deadline = [DateTime]::UtcNow.AddSeconds(35)
         do {
@@ -96,6 +113,12 @@ try {
             $result.passed += "$($target.name)-unavailable"
             continue
         }
+        # VS can activate an already open document before it moves the caret.
+        while ($dte.ActiveDocument.FullName -eq "$Fixture\$($target.file)" -and
+               $dte.ActiveDocument.Selection.ActivePoint.Line -ne $target.line -and
+               [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
         $actual = $dte.ActiveDocument
         if ($actual.FullName -ne "$Fixture\$($target.file)" -or $actual.Selection.ActivePoint.Line -ne $target.line) {
             throw "$($target.name): expected $($target.file):$($target.line), got $($actual.FullName):$($actual.Selection.ActivePoint.Line)"
@@ -106,16 +129,26 @@ try {
     $document.Activate()
     if (!$ExpectUnavailable) {
         $prefix = '<Window xmlns="urn:sunfleck:v1" xmlns:vm="cpp-namespace:Example" Model="vm:Desktop"><TextBlock Text="{Binding Cou'
+        $expected = 'Count'
+        if ($Scoped) {
+            $prefix = $page.Substring(0, $page.IndexOf('RowValue}') + 4)
+            $expected = 'RowValue'
+        }
         $document.Selection.SelectAll()
         $document.Selection.Insert($prefix) | Out-Null
         $document.Selection.EndOfDocument()
-        Start-Sleep -Seconds 2
-        try { $dte.ExecuteCommand('Edit.CompleteWord') } catch [Runtime.InteropServices.COMException] { }
-        Start-Sleep -Seconds 2
+        $deadline = [DateTime]::UtcNow.AddSeconds(25)
         $text = $document.Object('TextDocument')
-        $result.completedText = $text.StartPoint.CreateEditPoint().GetText($text.EndPoint)
-        if (!$result.completedText.EndsWith('Count')) { throw 'Native member completion was not applied.' }
-        $result.passed += 'Count-completion'
+        do {
+            Start-Sleep -Milliseconds 1000
+            $result.completedText = $text.StartPoint.CreateEditPoint().GetText($text.EndPoint)
+            if ($result.completedText -ne $prefix) { break }
+            try { $dte.ExecuteCommand('Edit.CompleteWord') } catch [Runtime.InteropServices.COMException] { }
+            Start-Sleep -Milliseconds 1500
+            $result.completedText = $text.StartPoint.CreateEditPoint().GetText($text.EndPoint)
+        } while ($result.completedText -eq $prefix -and [DateTime]::UtcNow -lt $deadline)
+        if (!$result.completedText.EndsWith($expected)) { throw 'Native member completion was not applied.' }
+        $result.passed += "$expected-completion"
     }
     $document.Selection.SelectAll()
     $document.Selection.Insert($page) | Out-Null
@@ -124,6 +157,98 @@ try {
     Start-Sleep -Seconds 3
     $items = $dte.ToolWindows.ErrorList.ErrorItems
     $result.diagnostics = @(for ($i=1; $i -le $items.Count; $i++) { $items.Item($i).Description })
+    if ($Scoped -and !$ExpectUnavailable) {
+        $managed = Join-Path $Fixture 'typed-rows'
+        New-Item -ItemType Directory -Path $managed -Force | Out-Null
+        foreach ($name in 'Models.cs','TypedRows.csproj','fleck.project.json','Page.fleck') {
+            Copy-Item -LiteralPath "$PSScriptRoot/fixtures/typed-rows/$name" -Destination $managed
+        }
+        $file = Join-Path $managed 'Page.fleck'
+        $lines = Get-Content -LiteralPath $file
+        $models = Get-Content -LiteralPath "$managed/Models.cs"
+        foreach ($member in 'Rows','RowName','Title') {
+            $dte.ItemOperations.OpenFile($file).Activate()
+            $markup = $dte.ActiveDocument
+            $line = @($lines | Where-Object { $_.Contains("$member}") })[0]
+            $markup.Selection.MoveToLineAndOffset([array]::IndexOf($lines,$line) + 1,$line.IndexOf("$member}") + 1)
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            do {
+                try { $dte.ExecuteCommand('Edit.GoToDefinition') } catch [Runtime.InteropServices.COMException] { }
+                Start-Sleep -Milliseconds 500
+            } while ($dte.ActiveDocument.FullName -eq $file -and [DateTime]::UtcNow -lt $deadline)
+            while ($dte.ActiveDocument.FullName -eq (Join-Path $managed 'Models.cs') -and
+                   !$models[$dte.ActiveDocument.Selection.ActivePoint.Line - 1].Contains(" $member ") -and
+                   [DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 100
+            }
+            $actual = $dte.ActiveDocument
+            if ($actual.FullName -ne (Join-Path $managed 'Models.cs') -or !$models[$actual.Selection.ActivePoint.Line - 1].Contains(" $member ")) {
+                throw "Expected the C# declaration of $member, got $($actual.FullName):$($actual.Selection.ActivePoint.Line)"
+            }
+            $result.passed += "managed-$member-definition"
+        }
+        $markup.Activate()
+        $dte.ExecuteCommand('View.ErrorList')
+        Start-Sleep -Seconds 3
+        $list = $dte.ToolWindows.ErrorList.ErrorItems
+        $result.managedDiagnostics = @(for ($i=1; $i -le $list.Count; $i++) { $list.Item($i).Description })
+        if (!($result.managedDiagnostics -match 'ItemModel')) {
+            # Modern LSP diagnostics can be visible in the VS table but absent from DTE.ErrorItems.
+            Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+            $window = [System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $ProcessId).MainWindowHandle)
+            $condition = [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::ClassNameProperty, 'ListViewItem')
+            $entries = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+            $result.managedDiagnostics = @($entries | ForEach-Object { $_.Current.Name } |
+                Where-Object { $_ -match 'item_model_mismatch' -and $_ -match 'Page\.fleck' })
+        }
+        if (!($result.managedDiagnostics -match 'ItemModel')) { throw 'Missing managed ItemModel diagnostic.' }
+        $result.passed += 'managed-type-diagnostic'
+        if ($env:SUNFLECK_TOOLKIT) {
+            $toolkit = Join-Path $Fixture 'toolkit'
+            New-Item -ItemType Directory -Path $toolkit -Force | Out-Null
+            $sample = Split-Path $env:SUNFLECK_TOOLKIT
+            foreach ($pattern in '*.cs','*.csproj','*.fleck','Directory.Build.targets') {
+                Copy-Item -Path "$sample/$pattern" -Destination $toolkit
+            }
+            '{"language":"csharp","project":"Services.csproj"}' | Set-Content "$toolkit/fleck.project.json" -Encoding ascii
+            $file = Join-Path $toolkit 'MainWindow.fleck'
+            $source = Join-Path $toolkit 'Program.cs'
+            $lines = (Get-Content $file).Replace('Action}', 'EditCommand}')
+            $lines | Set-Content $file -Encoding utf8
+            & dotnet build $toolkit -p:NuGetAudit=false > "$toolkit/build.log"
+            if ($LASTEXITCODE) { throw 'Toolkit build failed.' }
+            foreach ($member in 'Selected','EditCommand') {
+                $target = if ($member -eq 'Selected') { 'Service? selected' } else { 'void Edit(' }
+                $line = @($lines | Where-Object { $_.Contains("$member}") })[0]
+                $deadline = [DateTime]::UtcNow.AddSeconds(40)
+                do {
+                    # A cold Roslyn index can deliver an earlier F12 result late.
+                    # Always issue navigation from the intended markup position.
+                    $window = $dte.ItemOperations.OpenFile($file)
+                    do {
+                        $window.Activate()
+                        Start-Sleep -Milliseconds 250
+                        $markup = $dte.ActiveDocument
+                    } while ($markup.FullName -ne $file -and [DateTime]::UtcNow -lt $deadline)
+                    if ($markup.FullName -ne $file) { throw "Expected $file before F12" }
+                    $markup.Selection.MoveToLineAndOffset([array]::IndexOf($lines, $line) + 1, $line.IndexOf("$member}") + 1)
+                    Start-Sleep -Milliseconds 400
+                    if ($dte.ActiveDocument.FullName -eq $file) {
+                        try { $dte.ExecuteCommand('Edit.GoToDefinition') } catch [Runtime.InteropServices.COMException] { }
+                    }
+                    $until = [DateTime]::UtcNow.AddSeconds(6)
+                    do {
+                        Start-Sleep -Milliseconds 500
+                        $actual = $dte.ActiveDocument
+                        $ok = $actual.FullName -eq $source -and (Get-Content $source)[$actual.Selection.ActivePoint.Line - 1].Contains($target)
+                    } while (!$ok -and [DateTime]::UtcNow -lt $until)
+                } while (!$ok -and [DateTime]::UtcNow -lt $deadline)
+                if (!$ok) { throw "Expected Toolkit source of $member, got $($actual.FullName):$($actual.Selection.ActivePoint.Line)" }
+                $result.passed += "toolkit-$member-definition"
+            }
+        }
+    }
     $result.servers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$ProcessId" | Where-Object CommandLine -Like '*Sunfleck.Development.dll* lsp*' | Select-Object ProcessId,CommandLine)
     if ($result.servers.Count -ne 1) { throw 'Expected one bundled language server.' }
     $serverFile = [regex]::Match($result.servers[0].CommandLine, '"([^\"]+Sunfleck.Development.dll)"').Groups[1].Value

@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Sunfleck.Development;
 
-internal sealed class NativeSymbols(ILanguageSymbolProvider? editor, string? library, bool trusted) : ILanguageSymbolProvider
+internal sealed partial class NativeSymbols(ILanguageSymbolProvider? editor, string? library, bool trusted) : ILanguageSymbolProvider
 {
     private Task<SymbolResult>? analysis;
     internal static string? Discover(string? userPath)
@@ -156,7 +156,7 @@ internal sealed class NativeSymbols(ILanguageSymbolProvider? editor, string? lib
             }
             using var child = Process.Start(start) ?? throw new IOException("Cannot start libclang worker.");
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-            limit.CancelAfter(TimeSpan.FromSeconds(20));
+            limit.CancelAfter(TimeSpan.FromSeconds(definitions is [{ Kind: "rename" }, ..] ? 180 : 20));
             try
             {
                 var stdout = child.StandardOutput.ReadToEndAsync(limit.Token);

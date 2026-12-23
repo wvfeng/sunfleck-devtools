@@ -23,6 +23,9 @@ internal static class ComponentTests
             Check(TestControl.Initialized == 0); // Validation never runs application code.
             app.LoadFleck(page);
             var first = app.FindComponent("first"); var second = app.FindComponent("second");
+            var ownTitle = first.FindNode("label").SetBinding(PropertyTarget.Text,
+                new Binding("Title") { RelativeSource = RelativeSource.Self });
+            Check(ownTitle.IsAttached && first.FindNode("label").Text == "one");
             Check((double)first.FindNode("label").GetProperty(PropertyTarget.FontSize)! == 26);
             Check((long)first.FindNode("label").GetProperty(PropertyTarget.FontWeight)! == 700);
             first.Node.SetProperty(PropertyTarget.FontSize, 32.0);
@@ -86,6 +89,9 @@ internal static class ComponentTests
             var retired = rating.FindTemplatePart("PART_Value");
             Check(rating.Width == 200 && rating.MinWidth == 150 && rating.MaxWidth == 240 && rating.Margin == new Thickness(10,20,10,20));
             Check(retired.Width == 120 && retired.Margin == new Thickness(3,5,3,5) && retired.HorizontalAlignment == "Right");
+            var fromParent = retired.SetBinding(PropertyTarget.Width,
+                new Binding("Extent") { RelativeSource = RelativeSource.TemplatedParent });
+            Check(fromParent.IsAttached && retired.Width == 120);
             rating.Set("Extent", 130); rating.Set("Inset", new Thickness(8,8,8,8));
             Check(retired.Width == 130 && retired.Margin == new Thickness(8,8,8,8));
             rating.ApplyTemplate("urn:tests", "Alternate");

@@ -33,8 +33,175 @@ internal static class DevelopmentLanguageTests
     private static string[] Labels(JsonArray items) => items.Select(item => item!["label"]!.GetValue<string>()).ToArray();
     private static string[] Codes(JsonArray diagnostics) => diagnostics.Select(item => item!["code"]!.GetValue<string>()).ToArray();
 
+    private static void TypedCollections()
+    {
+        var catalog = new LanguageCatalog();
+        catalog.Add(JsonNode.Parse("""
+            {"name":"Example.Desktop","properties":[
+              {"path":"Title","type":"string","writable":true},
+              {"path":"Rows","type":"model","itemModel":"Example.Row","writable":false}]}
+            """)!.AsObject());
+        catalog.Add(JsonNode.Parse("""
+            {"name":"Example.Row","properties":[
+              {"path":"Name","type":"string","writable":true,"source":{"uri":"file:///Row.cs","line":5,"column":2}},
+              {"path":"Children","type":"model","itemModel":"Example.Leaf","writable":false}]}
+            """)!.AsObject());
+        catalog.Add(JsonNode.Parse("""
+            {"name":"Example.Leaf","properties":[
+              {"path":"Value","type":"string","writable":false,"source":{"uri":"file:///Leaf.cs","line":6,"column":2}}]}
+            """)!.AsObject());
+        var text = """
+            <Window xmlns="urn:sunfleck:v1" xmlns:vm="clr-namespace:Example" Model="vm:Desktop">
+              <StackPanel>
+                <ItemsControl ItemsSource="{Binding Rows}"><ItemsControl.ItemTemplate>
+                  <DataTemplate><StackPanel>
+                    <ListView ItemsSource="{Binding Children}"><ListView.ItemTemplate>
+                      <DataTemplate><TextBlock Text="{Binding Value}"/></DataTemplate>
+                    </ListView.ItemTemplate></ListView>
+                    <TextBlock Text="{Binding Name}"/>
+                  </StackPanel></DataTemplate>
+                </ItemsControl.ItemTemplate></ItemsControl>
+                <TextBlock Text="{Binding Title}"/>
+              </StackPanel>
+            </Window>
+            """;
+        var page = new FleckDocument(text);
+        foreach (var (path, model) in new[] { ("Rows", "Desktop"), ("Children", "Row"), ("Value", "Leaf"), ("Name", "Row"), ("Title", "Desktop") })
+        {
+            var offset = text.IndexOf(path + "}", StringComparison.Ordinal) + 1;
+            Check(LanguageFeatures.Hover(catalog, page, offset)?["contents"]?["value"]?.ToString().Contains(model + "." + path) == true,
+                "Wrong inferred model for " + path);
+        }
+        var leaf = text.IndexOf("Value}", StringComparison.Ordinal);
+        Check(LanguageFeatures.Definition(catalog, page, leaf + 1)?["uri"]?.ToString() == "file:///Leaf.cs", "Inferred row definition");
+        var choices = Labels(LanguageFeatures.Complete(catalog, page, leaf));
+        Check(choices.Contains("Value") && !choices.Contains("Name") && !choices.Contains("Title"), "Nested completion leaked another scope");
+        var wrong = new FleckDocument(text.Replace("<ListView ItemsSource", "<ListView ItemModel=\"vm:Row\" ItemsSource"));
+        var diagnostics = Codes(LanguageFeatures.Diagnostics(catalog, wrong));
+        Check(diagnostics.Contains("item_model_mismatch") && diagnostics.Contains("path_missing"), "Mismatch must use explicit row scope");
+        var pos = wrong.Text.IndexOf("vm:Row", StringComparison.Ordinal) + 3;
+        Check(Labels(LanguageFeatures.Complete(catalog, wrong, pos)).Contains("vm:Leaf"), "Qualified type completion");
+    }
+
+    // Reuse the installed compiler's map and the exact inputs it analyzed.
+    // No second copy of the scope expectations is needed in the IDE project.
+    internal static void CompareMap(string file)
+    {
+        var entries = JsonNode.Parse(File.ReadAllText(file))!["bindings"]!.AsArray();
+        var docs = new Dictionary<string, FleckDocument>();
+        foreach (var entry in entries)
+        {
+            foreach (var reference in entry!["references"]!.AsArray())
+            {
+                var uri = reference!["uri"]!.ToString();
+                docs.TryAdd(uri, new FleckDocument(File.ReadAllText(uri)));
+            }
+        }
+        var root = Path.GetDirectoryName(docs.Keys.First())!;
+        var bindings = new ComponentBindings(root, docs.Keys.ToArray(), []);
+        var catalog = new LanguageCatalog();
+        foreach (var doc in docs.Values)
+        {
+            foreach (var host in doc.Tags.Where(tag => !tag.Closing && FleckDocument.IsCollection(tag.Name)))
+            {
+                if (FleckDocument.ResolveModel(host, "ItemModel") is { } item)
+                {
+                    catalog.ResourceModels[item.Split(':', '.').Last()] = item;
+                }
+            }
+        }
+        int count = 0;
+        foreach (var entry in entries)
+        {
+            var path = entry!["path"]!.ToString();
+            foreach (var reference in entry["references"]!.AsArray())
+            {
+                var doc = docs[reference!["uri"]!.ToString()];
+                catalog.InheritedBinding = bindings.Resolve(doc);
+                var offset = reference["location"]!["offset"]!.GetValue<int>();
+                var tag = doc.At(offset)!;
+                var attribute = tag.Attributes.First(a => a.ValueStart == offset);
+                var actual = catalog.BindingModelName(doc, tag, attribute.Name);
+                Check(actual == entry["model"]!.ToString(), $"Compiler and language server disagree on {path} ({actual})");
+                ++count;
+            }
+        }
+        Check(count > 0, "Empty scope map");
+        Console.WriteLine($"Compiler and language server agree on {count} binding references.");
+    }
+
+    private static void CrossFileScopes()
+    {
+        var catalog = new LanguageCatalog();
+        catalog.Add(JsonNode.Parse("""
+            {"name":"Demo::Desktop","properties":[
+              {"path":"Rows","type":"model","itemModel":"Demo::Row","writable":false}]}
+            """)!.AsObject());
+        catalog.Add(JsonNode.Parse("""{"name":"Demo::Row","properties":[]}""")!.AsObject());
+        var parent = new FleckDocument("""
+            <Window xmlns="urn:sunfleck:v1" xmlns:vm="cpp-namespace:Demo" xmlns:v="urn:v" Model="vm:Desktop">
+              <ListView ItemsSource="{Binding Rows}"><ListView.ItemTemplate>
+                <DataTemplate><v:Card/></DataTemplate>
+              </ListView.ItemTemplate></ListView>
+            </Window>
+            """);
+        var child = new FleckDocument("""<UserControl xmlns="urn:sunfleck:v1" Namespace="urn:v" Class="Card"><TextBlock/></UserControl>""");
+        var root = Path.Combine(Path.GetTempPath(), "sunfleck-component-inference");
+        var sites = new ComponentBindings(root, [], [
+            (new Uri(Path.Combine(root, "Page.fleck")).AbsoluteUri, parent),
+            (new Uri(Path.Combine(root, "Card.fleck")).AbsoluteUri, child)]);
+        Check(sites.Resolve(child, (_, document, host) => catalog.CollectionElement(document, host))?.Model == "Demo::Row",
+            "Inferred item type must reach the component");
+        var wrong = new FleckDocument(parent.Text.Replace("<ListView ItemsSource", "<ListView ItemModel=\"vm:Desktop\" ItemsSource"));
+        Check(Codes(LanguageFeatures.Diagnostics(catalog, wrong)).Contains("item_model_mismatch"), "Native concrete item mismatch");
+    }
+
+    internal static void ScopedModels()
+    {
+        TypedCollections();
+        CrossFileScopes();
+        var catalog = new LanguageCatalog();
+        catalog.Add(Model());
+        catalog.Add(JsonNode.Parse("""
+            {"version":1,"name":"Example.Row","properties":[
+                {"path":"Label","type":"string","writable":false},
+                {"path":"Depth","type":"integer","writable":false}]}
+            """)!.AsObject());
+        var text = """
+            <Window xmlns="urn:sunfleck:v1" xmlns:vm="clr-namespace:Example" Model="TestModel">
+              <DataGrid ItemModel="vm:Row" RowDepthPath="Depth">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="{Binding Name}" Binding="{Binding Label}"/>
+                  <DataGridTextColumn Header="{Binding Label}" Binding="{Binding Name}"/>
+                  <DataGridTemplateColumn Header="Edit">
+                    <DataGridTemplateColumn.CellTemplate>
+                      <DataTemplate><TextBox Text="{Binding Label, Mode=TwoWay}"/></DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                  </DataGridTemplateColumn>
+                </DataGrid.Columns>
+              </DataGrid>
+            </Window>
+            """;
+        var document = new FleckDocument(text);
+        var diagnostics = LanguageFeatures.Diagnostics(catalog, document);
+        var missing = diagnostics.Where(d => d?["code"]?.ToString() == "path_missing").ToArray();
+        Check(missing.Length == 2 && missing.All(d => d?["range"]?["start"]?["line"]?.GetValue<int>() == 4),
+            "Only the swapped header and cell should fail: " + diagnostics);
+        Check(Codes(diagnostics).Count(c => c == "read_only") == 1, "Row setter diagnostics: " + diagnostics);
+        var template = new FleckDocument("""
+            <UserControl xmlns="urn:sunfleck:v1" Model="TestModel" Class="Card" Namespace="urn:test">
+              <ItemsControl ItemModel="TestModel"><ItemsControl.ItemTemplate>
+                <DataTemplate xmlns:r="clr-namespace:Example" Model="r:Row"><TextBlock Text="{Binding Label}"/></DataTemplate>
+              </ItemsControl.ItemTemplate></ItemsControl>
+            </UserControl>
+            """);
+        Check(template.Model == "TestModel" && BindingResolver.Target(template, template.Text.IndexOf("Label", StringComparison.Ordinal))?.Type == "Example.Row",
+            "Explicit template type and component declaration");
+    }
+
     internal static void Run()
     {
+        ScopedModels();
         DebugInspectorTests.Run();
         var catalog = new LanguageCatalog();
         catalog.Add(Model());

@@ -54,6 +54,21 @@ internal static class ClangApi
     [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
     internal static extern void clang_disposeTranslationUnit(nint translationUnit);
     [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint clang_getNumDiagnostics(nint unit);
+    internal readonly record struct Unsaved(nint File, nint Content, CULong Length);
+    [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int clang_reparseTranslationUnit(nint unit, int count, [In] Unsaved[] changes, uint options);
+    [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint clang_getDiagnostic(nint unit, uint index);
+    [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint clang_getDiagnosticSeverity(nint diagnostic);
+    [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void clang_disposeDiagnostic(nint diagnostic);
+    [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern Text clang_getDiagnosticSpelling(nint diagnostic);
+    [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint clang_CXXMethod_isVirtual(Cursor cursor);
+    [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
     internal static extern Cursor clang_getTranslationUnitCursor(nint translationUnit);
     [DllImport("libclang", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int clang_visitChildren(Cursor parent, Visitor visitor, nint context);

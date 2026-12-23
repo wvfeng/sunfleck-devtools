@@ -1,0 +1,10 @@
+<Window xmlns="urn:sunfleck:v1" xmlns:vm="clr-namespace:Inventory" Model="vm:Desktop">
+  <StackPanel>
+    <DataGrid ItemsSource="{Binding Rows}">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="{Binding Title}" Binding="{Binding RowName}"/>
+      </DataGrid.Columns>
+    </DataGrid>
+    <ListView ItemsSource="{Binding Rows}" ItemModel="vm:Desktop"/>
+  </StackPanel>
+</Window>

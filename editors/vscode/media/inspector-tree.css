@@ -1,6 +1,8 @@
 body { margin: 0; padding: 3px 0; color: var(--vscode-foreground); background: var(--vscode-sideBar-background); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
+html:has(#tree) { overflow: auto; }
+body:has(> #tree) { overflow: visible; }
 #tree { position: relative; }
-#tree > .row { position: absolute; left: 0; right: 0; box-sizing: border-box; }
+#tree > .row { position: absolute; left: 0; width: max-content; min-width: 100%; box-sizing: border-box; }
 .row { display: flex; align-items: center; min-height: 22px; padding: 0 6px; white-space: nowrap; cursor: default; user-select: none; }
 .row[hidden] { display: none; }
 .row:hover { background: var(--vscode-list-hoverBackground); color: var(--vscode-list-hoverForeground); }
@@ -21,7 +23,7 @@ body { margin: 0; padding: 3px 0; color: var(--vscode-foreground); background: v
 .row[aria-expanded="true"] > .arrow::before { transform: translateY(-1px) rotate(45deg); }
 .label { flex-shrink: 0; }
 .label, .detail { line-height: 18px; }
-.detail { margin-left: 6px; min-width: 0; opacity: .7; overflow: hidden; text-overflow: ellipsis; }
+.detail { margin-left: 6px; flex-shrink: 0; opacity: .7; }
 
 html, body { height: 100%; box-sizing: border-box; }
 body { display: flex; flex-direction: column; }

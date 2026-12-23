@@ -17,8 +17,12 @@ internal static class LanguageFeatures
     }
 
     internal sealed record Part(string Name, string Value, int Start);
-    internal static List<Part>? Binding(FleckDocument.Attribute attribute)
+    internal static List<Part>? Binding(FleckDocument.Attribute attribute, FleckDocument.Tag? tag = null)
     {
+        if (tag is not null && BindingResolver.RawPath(tag, attribute.Name))
+        {
+            return [new Part("Path", attribute.Value, attribute.ValueStart)];
+        }
         string value = attribute.Value;
         if (!value.StartsWith("{Binding", StringComparison.Ordinal) || value.Length > 8 && !char.IsWhiteSpace(value[8]) && value[8] != '}')
         {
@@ -124,7 +128,7 @@ internal static class LanguageFeatures
         string prefix = binding.Path.Value[..index];
         int start = prefix.LastIndexOf('.') + 1;
         int end = binding.Path.Value.IndexOf('.', index);
-        bool twoWay = Option(Binding(binding.Attribute)!, "Mode") == "TwoWay";
+        bool twoWay = Option(Binding(binding.Attribute, binding.Tag)!, "Mode") == "TwoWay";
         foreach (var property in BindingResolver.ProjectModel("", members)["properties"]!.AsArray().OfType<JsonObject>())
         {
             string name = property["path"]!.ToString();
@@ -161,6 +165,28 @@ internal static class LanguageFeatures
         if (attribute is not null)
         {
             string prefix = attribute.Value[..Math.Min(offset - attribute.ValueStart, attribute.Value.Length)];
+            if (FleckDocument.IsDeclaration(tag, attribute.Name))
+            {
+                var suggested = attribute.Name == "ItemModel" ? catalog.CollectionElement(document, tag) : null;
+                var names = catalog.ModelNames();
+                if (suggested is not null)
+                {
+                    names = names.Prepend(suggested);
+                }
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var model in names)
+                {
+                    foreach (var reference in FleckDocument.ModelReferences(tag, model))
+                    {
+                        if (reference.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && seen.Add(reference))
+                        {
+                            items.Add(Item(document, reference, attribute.ValueStart, attribute.ValueStart + attribute.Value.Length,
+                                detail: model, kind: 7));
+                        }
+                    }
+                }
+                return items;
+            }
             if (attribute.Name == "Source" && tag.Name == "ResourceDictionary" &&
                 catalog.Schema["standardDictionaries"] is JsonObject dictionaries)
             {
@@ -245,7 +271,7 @@ internal static class LanguageFeatures
             }
             var partial = new FleckDocument.Attribute(attribute.Name, prefix, attribute.Start,
                 attribute.ValueStart, attribute.End, attribute.Closed);
-            if (Binding(partial) is { } parts && prefix.Length >= 8)
+            if (Binding(partial, tag) is { } parts && (prefix.Length >= 8 || BindingResolver.RawPath(tag, attribute.Name)))
             {
                 var part = parts.LastOrDefault();
                 if (part is null)
@@ -273,7 +299,7 @@ internal static class LanguageFeatures
                         {
                             continue;
                         }
-                        var fullPath = Binding(attribute)?.FirstOrDefault(p => p.Name == "Path");
+                        var fullPath = Binding(attribute, tag)?.FirstOrDefault(p => p.Name == "Path");
                         items.Add(Item(document, name, part.Start, part.Start + (fullPath?.Value.Length ?? part.Value.Length),
                             detail: (property["signature"]?.ToString() ?? property["type"]!.ToString()) +
                                 (uncertainty is null ? "" : " · " + uncertainty), kind: 10));
@@ -332,6 +358,12 @@ internal static class LanguageFeatures
                     items.Add(Item(document, literal, literalStart, attribute.End));
                 }
             }
+            if (schema?["dynamicResource"]?.GetValue<bool>() == true && "{DynamicResource ".StartsWith(prefix, StringComparison.Ordinal))
+            {
+                var item = Item(document, "DynamicResource", attribute.ValueStart, attribute.End, snippets ? "{DynamicResource $0}" : "{DynamicResource ", catalog.Localize("资源变化时自动更新属性", "Update the property when the resource changes"));
+                item["insertTextFormat"] = snippets ? 2 : 1;
+                items.Add(item);
+            }
             if (schema?["binding"]?.GetValue<bool>() == true && "{Binding ".StartsWith(prefix, StringComparison.Ordinal))
             {
                 var item = Item(document, "Binding", attribute.ValueStart, attribute.End, snippets ? "{Binding $0}" : "{Binding ", catalog.Localize("绑定到导出的模型路径", "Bind to an exported model path"));
@@ -377,6 +409,11 @@ internal static class LanguageFeatures
         {
             return attribute.Name != "Command" || property["kind"]?.ToString() == "method";
         }
+        if (attribute.Name == "SelectedItems" && tag.Name == "DataGrid")
+        {
+            // Selection mutates the collection, even when the collection property is getter-only.
+            return type == "model";
+        }
         if (twoWay && property["writable"]?.GetValue<bool>() != true)
         {
             return false;
@@ -389,7 +426,13 @@ internal static class LanguageFeatures
         return attribute.Name switch
         {
             "Command" => type == "command" && CommandSupports(tag, property),
-            "DataContext" or "ItemsSource" => type == "model",
+            "Binding" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type is "integer" or "number" or "string" or "bool" or "enum",
+            "RowDepthPath" when tag.Name == "DataGrid" => type == "integer",
+            "Path" when BindingResolver.RawPath(tag, attribute.Name) => type is "integer" or "string" or "bool" or "enum",
+            "Header" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type == "string",
+            "Width" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type is "length" or "integer" or "number" or "string",
+            "CommandParameter" => type is "string" or "bool" or "number" or "integer" or "model",
+            "DataContext" or "ItemsSource" or "SelectedItem" => type == "model",
             "Background" or "BorderBrush" or "Foreground" => type == "color",
             "BorderThickness" or "Margin" => type == "thickness",
             "CornerRadius" => type == "cornerRadius",
@@ -433,7 +476,7 @@ internal static class LanguageFeatures
     {
         var tag = document.At(offset);
         var attribute = tag?.Attributes.FirstOrDefault(attribute => offset >= attribute.ValueStart && offset <= attribute.End);
-        var parts = attribute is null ? null : Binding(attribute);
+        var parts = attribute is null ? null : Binding(attribute, tag);
         var path = parts?.FirstOrDefault(part => part.Name == "Path");
         if (tag is null || attribute is null || path is null || offset < path.Start || offset > path.Start + path.Value.Length)
         {
@@ -450,6 +493,17 @@ internal static class LanguageFeatures
 
     internal static JsonNode? Hover(LanguageCatalog catalog, FleckDocument document, int offset)
     {
+        if (document.At(offset) is { } declaration &&
+            declaration.Attributes.FirstOrDefault(a => offset >= a.ValueStart && offset <= a.ValueStart + a.Value.Length &&
+                FleckDocument.IsDeclaration(declaration, a.Name)) is { } declared &&
+            FleckDocument.ResolveModel(declaration, declared.Name) is { } modelName)
+        {
+            return new JsonObject
+            {
+                ["contents"] = new JsonObject { ["kind"] = "plaintext", ["value"] = declared.Name + " · " + modelName },
+                ["range"] = document.Range(declared.ValueStart, declared.ValueStart + declared.Value.Length)
+            };
+        }
         if (document.At(offset) is { } element &&
             element.Attributes.FirstOrDefault(a => offset >= a.ValueStart && offset <= a.End) is { } bound &&
             Binding(bound) is { } parts && parts.Any(p => p.Name is "RelativeSource" or "ElementName") &&
@@ -475,7 +529,7 @@ internal static class LanguageFeatures
             }
             return new JsonObject
             {
-                ["contents"] = new JsonObject { ["kind"] = "plaintext", ["value"] = $"{catalog.ModelName(document)}.{catalog.BindingPrefix(binding.Tag, binding.Attribute.Name)}{binding.Path.Value}\n{value}" + (uncertainty is null ? "" : "\n" + uncertainty) },
+                ["contents"] = new JsonObject { ["kind"] = "plaintext", ["value"] = $"{catalog.BindingModelName(document, binding.Tag, binding.Attribute.Name)}.{catalog.BindingPrefix(document, binding.Tag, binding.Attribute.Name)}{binding.Path.Value}\n{value}" + (uncertainty is null ? "" : "\n" + uncertainty) },
                 ["range"] = document.Range(binding.Path.Start, binding.Path.Start + binding.Path.Value.Length)
             };
         }
@@ -491,6 +545,10 @@ internal static class LanguageFeatures
             return null;
         }
         string description = attribute is null ? tag.Name + (schema["className"] is { } className ? "\n" + className + (schema["baseType"] is { } baseType ? " : " + baseType : "") : "") : $"{tag.Name}.{attribute.Name}: {schema["type"]}";
+        if (schema["dynamicResource"]?.GetValue<bool>() == true)
+        {
+            description += catalog.Localize("\n支持 DynamicResource。", "\nSupports DynamicResource.");
+        }
         if (schema["binding"]?.GetValue<bool>() == true)
         {
             description += catalog.Localize($"\n支持 Binding；默认 {schema["defaultMode"]}。", $"\nSupports Binding. Default mode: {schema["defaultMode"]}.");
@@ -677,10 +735,10 @@ internal static class LanguageFeatures
                     ElementSource(catalog, document, tag, parts)?["attributes"]?.AsArray().FirstOrDefault(p => p?["name"]?.GetValue<string>() == path.Value)?["source"] is JsonObject bindingSource) { return Location(bindingSource); }
                 if (offset >= attribute.Start && offset <= attribute.Start + attribute.Name.Length &&
                     catalog.Attribute(document, tag, attribute.Name)?["source"] is JsonObject propertySource) { return Location(propertySource); }
-                if (tag.Name == "Window" && attribute.Name == "Model" &&
+                if (FleckDocument.IsDeclaration(tag, attribute.Name) &&
                     offset >= attribute.ValueStart && offset <= attribute.ValueStart + attribute.Value.Length)
                 {
-                    return document.Model is { } name ? Locations(catalog.ModelDefinitions(name)) : null;
+                    return FleckDocument.ResolveModel(tag, attribute.Name) is { } name ? Locations(catalog.ModelDefinitions(name)) : null;
                 }
                 if (attribute.Name == "Class" && offset >= attribute.ValueStart && offset <= attribute.End && catalog.ClassDefinition(attribute.Value) is { } classSource) { return Location(classSource); }
                 if (attribute.Name is "Template" or "TargetType" && offset >= attribute.ValueStart && offset <= attribute.End &&
@@ -775,20 +833,71 @@ internal static class LanguageFeatures
         {
             diagnostics.Add(new JsonObject { ["range"] = document.Range(start, end), ["severity"] = severity, ["code"] = code, ["source"] = "sunfleck", ["message"] = message });
         }
-        if (document.Window?.Find("Model") is { } declared && document.Model is { } modelName &&
-            catalog.Index is { } index)
+        foreach (var (declared, modelName) in document.Models())
         {
+            if (modelName is null)
+            {
+                if (declared.Closed)
+                {
+                    Add(declared.ValueStart, declared.ValueStart + declared.Value.Length, "invalid_model",
+                        catalog.Localize("无效的模型类型或命名空间。", "Invalid model type or namespace."));
+                }
+                continue;
+            }
+            if (catalog.IndexFor(modelName) is not { } index)
+            {
+                continue;
+            }
             if (modelName.Contains("::", StringComparison.Ordinal) && index.Project.Language != "cpp" ||
                 modelName.Contains('.') && index.Project.Language != "csharp")
             {
                 Add(declared.ValueStart, declared.ValueStart + declared.Value.Length, "model_language",
                     catalog.Localize("模型命名空间与工程语言不匹配。", "Model namespace does not match the project language."));
             }
+            else if (index.Root?.Complete == true && index.Types.Length == 0 &&
+                index.Project.Language == "csharp" && catalog.Model(modelName).Data is null)
+            {
+                Add(declared.ValueStart, declared.ValueStart + declared.Value.Length, "model_missing",
+                    catalog.Localize($"未找到模型类型 {modelName}。", $"Model type {modelName} was not found."));
+            }
             else if (index.Types.Length > 1 && catalog.Model(modelName).Data is null)
             {
                 Add(declared.ValueStart, declared.ValueStart + declared.Value.Length, "model_ambiguous",
                     catalog.Localize("模型名称不唯一。", "Ambiguous model name."));
             }
+        }
+        foreach (var host in document.Tags.Where(tag => !tag.Closing && FleckDocument.IsCollection(tag.Name)))
+        {
+            if (host.Find("ItemModel") is not { Closed: true } declared ||
+                FleckDocument.ResolveModel(host, "ItemModel") is not { } actual ||
+                catalog.CollectionElement(document, host) is not { } expected)
+            {
+                continue;
+            }
+            var cpp = expected.Contains("::", StringComparison.Ordinal) || actual.Contains("::", StringComparison.Ordinal) ||
+                catalog.Index?.Project.Language == "cpp";
+            if (cpp)
+            {
+                // Only compare resolved concrete types. A typedef or variant can
+                // legitimately have a different spelling from its ItemModel.
+                expected = expected.TrimStart(':');
+                actual = actual.TrimStart(':');
+                var expectedType = catalog.IndexFor(expected)?.Types is [var concrete] ? concrete : null;
+                if (expected == actual || !expected.Contains("::", StringComparison.Ordinal) && expected == actual.Split(':').Last() ||
+                    !actual.Contains("::", StringComparison.Ordinal) && actual == expected.Split(':').Last() ||
+                    expected.Contains('<') || expected.Contains(',') ||
+                    expectedType is null && catalog.Model(expected).Data is null)
+                {
+                    continue;
+                }
+            }
+            else if (actual == expected || !actual.Contains('.') && actual == expected.Split('.').Last())
+            {
+                continue;
+            }
+            Add(declared.ValueStart, declared.ValueStart + declared.Value.Length, "item_model_mismatch",
+                catalog.Localize($"集合元素类型为 {expected}，ItemModel 声明为 {actual}。",
+                    $"The collection contains {expected}, but ItemModel declares {actual}."));
         }
         foreach (var typeError in catalog.ComponentTypeErrors) {
             Add(0, Math.Min(1, document.Text.Length), typeError.Id, typeError.GetMessage());
@@ -864,6 +973,11 @@ internal static class LanguageFeatures
                     if (attribute.Value.StartsWith("{StaticResource ", StringComparison.Ordinal) ||
                         attribute.Value.StartsWith("{DynamicResource ", StringComparison.Ordinal))
                     {
+                        if (attribute.Value.StartsWith("{DynamicResource ", StringComparison.Ordinal) &&
+                            schema["dynamicResource"]?.GetValue<bool>() == false && tag.Name != "Setter")
+                        {
+                            Add(attribute.Start, attribute.End, "property_not_dynamic_resource", $"{tag.Name}.{attribute.Name} does not support DynamicResource.");
+                        }
                         continue;
                     }
 
@@ -874,7 +988,15 @@ internal static class LanguageFeatures
                         continue;
                     }
                     if (schema["autoValue"]?.GetValue<string>() == attribute.Value) { continue; }
-                    if (schema["values"] is JsonArray choices && choices.Count > 0 && !choices.Any(v => v?.GetValue<string>() == attribute.Value) &&
+                    // Numeric properties may also advertise symbolic literals (e.g. Switch.Value).
+                    if (schema["type"]?.GetValue<string>() == "integer" && schema["values"] is JsonArray { Count: > 0 } aliases)
+                    {
+                        if (aliases.Any(alias => alias?.GetValue<string>() == attribute.Value))
+                        {
+                            continue;
+                        }
+                    }
+                    else if (schema["values"] is JsonArray choices && choices.Count > 0 && !choices.Any(v => v?.GetValue<string>() == attribute.Value) &&
                         !(long.TryParse(attribute.Value, out var fontEnum) && (attribute.Name switch { "FontWeight" => fontEnum is >= 1 and <= 999, "FontStyle" or "TextTrimming" => fontEnum is >= 0 and <= 2, "FontStretch" => fontEnum is >= 1 and <= 9, "TextAlignment" or "TextDecorations" => fontEnum is >= 0 and <= 3, "TextWrapping" or "FlowDirection" => fontEnum is >= 0 and <= 1, _ => false }))) {
                         Add(attribute.ValueStart, attribute.End, "invalid_property_value", $"Invalid value for {tag.Name}.{attribute.Name}; expected {string.Join(", ", choices.Select(v => v!.GetValue<string>()))}.");
                     }
@@ -916,15 +1038,21 @@ internal static class LanguageFeatures
                     Add(maximum.Start, maximum.End, "invalid_size_constraints", "Min" + axis + " cannot exceed Max" + axis + ".");
                 }
             }
-            foreach (var attribute in tag.Attributes.Where(attribute => attribute.Closed && attribute.Value.EndsWith('}')))
+            foreach (var attribute in tag.Attributes.Where(attribute => attribute.Closed &&
+                         (attribute.Value.EndsWith('}') || BindingResolver.RawPath(tag, attribute.Name))))
             {
-                var parts = Binding(attribute);
+                var parts = Binding(attribute, tag);
                 if (parts?.FirstOrDefault(part => part.Name == "Path") is not { } path)
                 {
                     continue;
                 }
                 if (parts.Any(part => part.Name is "RelativeSource" or "ElementName")) { continue; }
                 var (model, uncertainty) = catalog.BindingModel(document, tag, attribute.Name);
+                if (model is null && BindingResolver.RawPath(tag, attribute.Name))
+                {
+                    // A selector on a dynamic collection has no static row contract.
+                    continue;
+                }
                 if (uncertainty is not null && !uncertain)
                 {
                     Add(path.Start, path.Start + path.Value.Length, "model_uncertain", uncertainty, 3);
@@ -936,7 +1064,7 @@ internal static class LanguageFeatures
                 }
                 var property = model["properties"]!.AsArray().FirstOrDefault(property => property!["path"]!.GetValue<string>() == path.Value)?.AsObject();
                 if (model["sourceOnly"] is not null && path.Value.LastIndexOf('.') is > 0 and var dot &&
-                    catalog.Index?.ContextModel(catalog.BindingPrefix(tag, attribute.Name) + path.Value[..dot]) is { } nested)
+                    catalog.IndexFor(catalog.BindingModelName(document, tag, attribute.Name))?.ContextModel(catalog.BindingPrefix(document, tag, attribute.Name) + path.Value[..dot]) is { } nested)
                 {
                     model = nested;
                     string leaf = path.Value[(dot + 1)..];
@@ -954,7 +1082,7 @@ internal static class LanguageFeatures
                         continue;
                     }
 
-                    var bindingModelName = catalog.ModelName(document);
+                    var bindingModelName = catalog.BindingModelName(document, tag, attribute.Name);
                     Add(path.Start, path.Start + path.Value.Length, "path_missing", catalog.Localize($"模型 {bindingModelName} 未导出路径 {path.Value}。", $"Model {bindingModelName} does not export path {path.Value}."), severity);
                     continue;
                 }
@@ -965,7 +1093,8 @@ internal static class LanguageFeatures
                 }
 
                 bool twoWay = mode == "TwoWay" || mode == "Default" && catalog.Attribute(document, tag, attribute.Name)?["defaultMode"]?.GetValue<string>() == "TwoWay";
-                if (twoWay && property["writable"]?.GetValue<bool>() != true)
+                if (twoWay && property["writable"]?.GetValue<bool>() != true &&
+                    !(attribute.Name == "SelectedItems" && tag.Name == "DataGrid"))
                 {
                     Add(path.Start, path.Start + path.Value.Length, "read_only", catalog.Localize($"TwoWay 绑定需要可写路径；{path.Value} 为只读。", $"TwoWay binding requires a writable path. {path.Value} is read-only."), severity);
                 }
