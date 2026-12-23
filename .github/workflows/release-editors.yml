@@ -36,10 +36,12 @@ env:
 
 jobs:
   package:
-    # A workflow fix marked [rebuild-release] can rebuild the preceding tagged commit.
+    # A workflow-only recovery push must name an existing release tag explicitly.
     if: >-
       !github.event.deleted && (github.event_name != 'push' || github.ref_type == 'tag' ||
-      contains(github.event.head_commit.message, '[rebuild-release]'))
+      contains(github.event.head_commit.message, '[rebuild-release:'))
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,12 +55,23 @@ jobs:
           - runner: macos-26
             sdk: macos-arm64.tar.gz
             vscode: darwin-arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.vscode == 'darwin-arm64' && github.event_name == 'push' &&
+      github.ref_type == 'branch' && contains(github.event.head_commit.message, '[cross-macos]') &&
+      'ubuntu-24.04' || matrix.runner }}
     steps:
+      - id: source
+        shell: bash
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch ]]; then
+            [[ "$MESSAGE" =~ \[rebuild-release:(v[0-9]+\.[0-9]+\.[0-9]+)\] ]] || exit 1
+            RELEASE_TAG=${BASH_REMATCH[1]}
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag)
-            || (github.event_name == 'push' && github.ref_type == 'branch' && github.event.before) || github.ref }}
+          ref: ${{ steps.source.outputs.tag && format('refs/tags/{0}', steps.source.outputs.tag) || github.ref }}
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         if: env.EDITOR != 'visualstudio' || runner.os == 'Windows'
@@ -91,14 +104,38 @@ jobs:
           } else {
               tar -xzf "out/$asset" -C $sdk
           }
-          node tests/development/model-namespaces.js "$($sdk.FullName)/bin/fleckc"
+          $hostSdk = $sdk
+          if ($IsLinux -and $env:SDK_PLATFORM -eq 'macos-arm64.tar.gz') {
+              $hostSdk = New-Item -ItemType Directory out/host
+              gh release download --repo $env:CORE_REPOSITORY --pattern Sunfleck-SDK-linux-x64.tar.gz --dir out -- $env:SDK_TAG
+              tar -xzf out/Sunfleck-SDK-linux-x64.tar.gz -C $hostSdk
+              # Build with the macOS managed SDK. Only the smoke tests need a host library.
+              Copy-Item out/host/lib/libsunfleck_native.so out/sdk/lib/
+              New-Item -ItemType Directory out/smoke
+          }
+          node tests/development/model-namespaces.js "$($hostSdk.FullName)/bin/fleckc"
           dotnet build tools/development/Sunfleck.Development.csproj -c Release "-p:SunfleckSdkRoot=$($sdk.FullName)" -o out/server
       - uses: ./.github/actions/package-vscode
         if: env.EDITOR != 'visualstudio'
         with:
-          target: ${{ matrix.vscode }}
+          target: ${{ runner.os == 'Linux' && 'linux-x64' || matrix.vscode }}
           server-directory: out/server
-          output-directory: out
+          output-directory: ${{ runner.os == 'Linux' && matrix.vscode == 'darwin-arm64' && 'out/smoke' || 'out' }}
+      - name: Package and verify the macOS ARM64 extension after Linux smoke tests
+        if: env.EDITOR != 'visualstudio' && runner.os == 'Linux' && matrix.vscode == 'darwin-arm64'
+        shell: bash
+        working-directory: editors/vscode
+        run: |
+          lib=libsunfleck_native.dylib
+          file "../../out/sdk/lib/$lib" | grep -i arm64
+          mv server/libsunfleck_native.so ../../out/smoke/
+          cp "../../out/sdk/lib/$lib" server/
+          vsix=../../out/Sunfleck-VSCode-darwin-arm64.vsix
+          npm run vsix -- --target darwin-arm64 --out "$vsix"
+          unzip -tq "$vsix"
+          unzip -p "$vsix" extension.vsixmanifest | grep -q 'TargetPlatform="darwin-arm64"'
+          unzip -p "$vsix" "extension/server/$lib" | cmp - "../../out/sdk/lib/$lib"
+          if unzip -Z1 "$vsix" | grep -E 'sunfleck_native\.(so|dll)$'; then exit 1; fi
       - uses: microsoft/setup-msbuild@v3
         if: env.EDITOR != 'vscode' && runner.os == 'Windows'
         with:
@@ -137,12 +174,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          BEFORE: ${{ github.event.before }}
+          RELEASE_TAG: ${{ needs.package.outputs.tag }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch ]]; then
-            RELEASE_TAG=$(gh api "repos/$GH_REPO/tags" --jq ".[] | select(.commit.sha == \"$BEFORE\") | .name")
-            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          fi
           assets=()
           if [[ "$EDITOR" != visualstudio ]]; then
             assets+=(out/Sunfleck-VSCode-{win-x64,linux-x64,darwin-arm64}.vsix)
