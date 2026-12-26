@@ -117,6 +117,10 @@ internal static class AsyncCommandTests
         app.ActivateButton();
         Pump(app, () => !command.IsRunning);
         Check(calls == 2 && resource.Length == 2, "Completed command could not execute again.");
+        command.Dispose();
+        Check(!app.FindFleckNode("run").IsEnabled, "A disposed routed command must be disabled.");
+        sync.Dispose();
+        app.Poll();
     }
     private static void ErrorsAndRetry(string stage)
     {

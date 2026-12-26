@@ -455,7 +455,15 @@ internal static class ElementTypeTests
                             Check(property["declaringType"]!.GetValue<string>().EndsWith("VisualElement", StringComparison.Ordinal), "Common attribute navigates to visual base");
                         }
                         if (type["group"]!.GetValue<string>() == "" && property["name"]!.GetValue<string>() == "Padding") {
-                            Check(property["declaringType"]!.GetValue<string>().EndsWith("LayoutElement", StringComparison.Ordinal), "Layout attribute navigates to layout base");
+                            var declaringType = property["declaringType"]!.GetValue<string>();
+                            if (type["className"]!.GetValue<string>().EndsWith("ToggleButton", StringComparison.Ordinal))
+                            {
+                                Check(declaringType == type["className"]!.GetValue<string>(), "ToggleButton declares its own Padding");
+                            }
+                            else
+                            {
+                                Check(declaringType.EndsWith("LayoutElement", StringComparison.Ordinal), "Layout attribute navigates to layout base");
+                            }
                         }
                     }
                 }

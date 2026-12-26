@@ -190,6 +190,17 @@ async function main() {
                 const line = lines[hit.range.start.line];
                 assert.ok(line.includes(name + 'Property') || line.includes('class ' + name + ' '), name + ' points to ' + line);
             }
+            const commands = '<Window xmlns="urn:sunfleck:v1"><StackPanel><Icon Source="Save"/>' +
+                '<CommandBar><Button Content="新建"/><Button Icon="Save" Appearance="Primary" Overflow="Never" Content="保存"/></CommandBar>' +
+                '</StackPanel></Window>';
+            const updated = wait('textDocument/publishDiagnostics', p => p.uri === doc.uri && p.version === 2);
+            send('textDocument/didChange', { textDocument: { ...doc, version: 2 }, contentChanges: [{ text: commands }] });
+            assert.deepEqual((await updated).diagnostics.filter(d => d.severity === 1), []);
+            for (const [prefix, labels] of [['<Icon', ['Icon', 'CommandBar']], ['<Button ', ['Icon', 'Appearance', 'Overflow']]]) {
+                const character = commands.indexOf(prefix) + (prefix === '<Icon' ? 1 : prefix.length);
+                const items = await request('textDocument/completion', { textDocument: doc, position: { line: 0, character } });
+                for (const label of labels) assert.ok(items.some(item => item.label === label), 'Missing command completion ' + label);
+            }
             send('textDocument/didClose', { textDocument: doc });
         }
         const view = path.join(fixture, 'src', 'Views', 'MainWindow.fleck');

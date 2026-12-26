@@ -18,6 +18,20 @@ try {
         throw "Unexpected VSIX identity: $($identity.Id)@$($identity.Version). Expected version: $ExpectedVersion"
     }
     $assets = @($xml.PackageManifest.Assets.Asset)
+    # An old server directory can survive a solution rebuild. Check the
+    # version actually embedded in the VSIX as well as the outer manifest.
+    $deps = $archive.GetEntry('server/Sunfleck.Development.deps.json')
+    if ($null -eq $deps) { throw 'Missing language server dependency manifest.' }
+    $reader = New-Object System.IO.StreamReader($deps.Open())
+    try {
+        $libraries = ($reader.ReadToEnd() | ConvertFrom-Json).libraries
+        $expected = "Sunfleck.Development/$($identity.Version)"
+        if ($libraries.PSObject.Properties.Name -notcontains $expected) {
+            throw "Expected $expected in VSIX. Rebuild the language server or set SunfleckServerDirectory."
+        }
+    } finally {
+        $reader.Dispose()
+    }
     if ($assets.Count -eq 0) {
         throw 'VSIX contains no assets.'
     }

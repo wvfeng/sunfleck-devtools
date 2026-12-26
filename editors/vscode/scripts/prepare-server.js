@@ -25,6 +25,10 @@ if (native.length === 0) {
 }
 fs.mkdirSync(destination, { recursive: true });
 const deps = JSON.parse(fs.readFileSync(path.join(source, 'Sunfleck.Development.deps.json')));
+const version = require('../package.json').version;
+if (!deps.libraries?.[`Sunfleck.Development/${version}`]) {
+    throw new Error(`请使用与扩展版本 ${version} 匹配的 Sunfleck.Development 构建输出。`);
+}
 const dependencies = Object.values(deps.targets[deps.runtimeTarget.name])
     .flatMap(entry => Object.keys(entry.runtime || {})).map(name => path.basename(name))
     .filter(name => name.endsWith('.dll') && fs.existsSync(path.join(source, name)));
