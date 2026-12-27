@@ -168,6 +168,7 @@ async function main() {
         // Resolve the installed SDK exactly as a consumer does. No synthetic fleck.types.json.
         const workspaceSdk = path.resolve(__dirname, '../../../sdk/local/windows-x64');
         const sdk = process.env.SUNFLECK_TEST_SDK || (fs.existsSync(workspaceSdk) ? workspaceSdk : null);
+        let controlAliases = false;
         if (sdk) {
             const project = path.join(fixture, 'installed-sdk');
             const file = path.join(project, 'src', 'Views', 'ResourceWorkspace.fleck');
@@ -200,6 +201,35 @@ async function main() {
                 const character = commands.indexOf(prefix) + (prefix === '<Icon' ? 1 : prefix.length);
                 const items = await request('textDocument/completion', { textDocument: doc, position: { line: 0, character } });
                 for (const label of labels) assert.ok(items.some(item => item.label === label), 'Missing command completion ' + label);
+            }
+            controlAliases = lines.some(line => line.includes('class RangeBase '));
+            if (controlAliases) {
+                const controls = '<Window xmlns="urn:sunfleck:v1"><StackPanel>' +
+                    '<CheckBox IsThreeState="true" IsChecked="null"/><RadioButton IsChecked="true"/>' +
+                    '<Switch IsChecked="false"/><Slider Minimum="10" Maximum="200" SmallChange="5" Value="75"/>' +
+                    '<ComboBox SelectedIndex="0"><ListItem Text="A"/></ComboBox>' +
+                    '<TreeView><TreeItem IsExpanded="true"/></TreeView></StackPanel></Window>';
+                const changed = wait('textDocument/publishDiagnostics', p => p.uri === doc.uri && p.version === 3);
+                send('textDocument/didChange', { textDocument: { ...doc, version: 3 }, contentChanges: [{ text: controls }] });
+                assert.deepEqual((await changed).diagnostics.filter(d => d.severity === 1), []);
+                const atControl = field => ({ textDocument: doc, position: { line: 0, character: controls.indexOf(field) + 1 } });
+                const states = await request('textDocument/completion', { textDocument: doc,
+                    position: { line: 0, character: controls.indexOf('null') } });
+                assert.ok(states.some(item => item.label === 'null'), 'Mixed state completion');
+                for (const field of ['IsChecked', 'SmallChange', 'SelectedIndex', 'IsExpanded']) {
+                    const hit = await request('textDocument/definition', atControl(field));
+                    assert.equal(path.relative(source, require('node:url').fileURLToPath(hit.uri)), '');
+                    assert.ok(lines[hit.range.start.line].includes(field + 'Property'), 'SDK declaration of ' + field);
+                }
+                const hover = await request('textDocument/hover', atControl('IsChecked'));
+                assert.match(hover.contents.value, /ToggleButton/);
+                const invalid = wait('textDocument/publishDiagnostics', p => p.uri === doc.uri && p.version === 4);
+                send('textDocument/didChange', { textDocument: { ...doc, version: 4 },
+                    contentChanges: [{ text: controls.replace('75', '201').replace('IsChecked="null"', 'IsChecked="null" Value="2"') }] });
+                const problems = (await invalid).diagnostics;
+                for (const code of ['duplicate_property_alias', 'value_out_of_range']) {
+                    assert.ok(problems.some(item => item.code === code), 'Missing ' + code);
+                }
             }
             send('textDocument/didClose', { textDocument: doc });
         }
@@ -493,13 +523,14 @@ async function main() {
         fs.writeFileSync(cs, [
             'namespace Other { public class Desktop {} }',
             'namespace Example { public partial class Desktop : Base<string> { public Child User => throw new System.Exception(); }',
-            'public partial class Desktop { public int Count => 1; public int ReadCount() => Count; public System.Collections.ObjectModel.ObservableCollection<Child> Rows { get; } = new(); }',
+            'public partial class Desktop { public int Count => 1; public int ReadCount() => Count; public System.Collections.ObjectModel.ObservableCollection<Child> Rows { get; } = new(); public bool? Mixed { get; set; } }',
             'public class Base<T> { public T Caption { get; set; } }',
             'public class Child : System.ComponentModel.INotifyPropertyChanged { public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged; public string Name => ""; } }'
         ].join('\n'));
         const csDoc = { uri: pathToFileURL(path.join(csRoot, 'Main.fleck')).href };
         const csPage = '<Window Model="vm:Desktop" xmlns="urn:sunfleck:v1" xmlns:vm="clr-namespace:Example"><StackPanel>' +
-            '<TextBlock Text="{Binding Caption}"/><TextBlock Text="{Binding User.Name}"/><TextBox Text="{Binding Count, Mode=TwoWay}"/></StackPanel></Window>';
+            '<TextBlock Text="{Binding Caption}"/><TextBlock Text="{Binding User.Name}"/><TextBox Text="{Binding Count, Mode=TwoWay}"/>' +
+            (controlAliases ? '<CheckBox IsThreeState="true" IsChecked="{Binding Mixed}"/>' : '') + '</StackPanel></Window>';
         const csAt = token => ({ textDocument: csDoc, position: { line: 0, character: csPage.indexOf(token) + 1 } });
         const csOpened = wait('textDocument/publishDiagnostics');
         send('textDocument/didOpen', { textDocument: { ...csDoc, version: 1, languageId: 'fleck', text: csPage } });
@@ -523,6 +554,12 @@ async function main() {
         }
         const nested = await request('textDocument/completion', csAt('Name'));
         assert.ok(nested.some(i => i.label === 'Name'));
+        if (controlAliases && csStatus?.backend === 'roslyn') {
+            const checked = await request('textDocument/completion', csAt('Mixed'));
+            assert.ok(checked.some(i => i.label === 'Mixed'), 'A writable bool? is a three-state binding source');
+            assert.equal((await request('textDocument/definition', csAt('Mixed')))?.range.start.line, 2);
+            assert.ok(!csDiagnostics.some(d => d.code === 'type_mismatch' && d.message.includes('Mixed')));
+        }
         await withPage(csRoot, '<Window xmlns="urn:sunfleck:v1" xmlns:vm="clr-namespace:Example" Model="vm:Desktop">' +
             '<DataGrid ItemModel="vm:Child"><DataGrid.Columns>' +
             '<DataGridTextColumn Header="{Binding Caption}" Binding="{Binding Name}"/>' +

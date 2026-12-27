@@ -4,7 +4,7 @@ Run: python tests/development/audit-element-properties.py schema.json native.dll
 import ctypes as c
 import json
 import sys
-from audit_template import register_template
+from audit_template import register_template, style_target
 from pathlib import Path
 schema = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8-sig'))
 native = c.CDLL(str(Path(sys.argv[2]).resolve()))
@@ -30,6 +30,7 @@ def document(name, attrs):
         'DockSplit':'<DockGroup><DockDocument Id="doc"/></DockGroup><DockGroup><DockTool Id="tool"/></DockGroup>',
         'DockGroup':'<DockDocument Id="doc"/>', 'TabView':'<TabItem/>', 'NavigationView':'<TabItem/>',
         'ComboBox':'<ListItem/>', 'ListView':'<ListItem/>'}.get(name, '')
+    if 'ItemsSource=' in attrs: content = ''
     if name in ('DockDocument','DockTool') and not attrs.startswith('Id='): attrs += ' Id="doc"'
     node = f'<{name} {attrs}>{content}</{name}>'
     if name == 'ListItem': node = f'<ListView>{node}</ListView>'
@@ -38,12 +39,14 @@ def document(name, attrs):
     if name in ('Run','Span'): node = f'<TextBlock>{node}</TextBlock>'
     if name in ('DockDocument','DockTool'): node = f'<DockGroup>{node}</DockGroup>'
     if name in ('DockGroup','DockSplit','DockDocument','DockTool'): node = f'<DockHost>{node}</DockHost>'
-    resources = f'<Window.Resources><Style Key="sample" TargetType="{name}"/></Window.Resources>' if 'Style=' in attrs else ''
+    resources = f'<Window.Resources><Style Key="sample" TargetType="{style_target(name,attrs)}"/></Window.Resources>' if 'Style=' in attrs else ''
     return f'<Window xmlns="urn:sunfleck:v1" xmlns:a="urn:audit">{resources}<StackPanel><Label Id="anchor"/>{node}</StackPanel></Window>'
 errors = []; checked = 0
 repo = Path(__file__).resolve().parents[2]
 if not (repo/'bindings/types').is_dir(): repo = repo.parent/'core'
-catalogs = [json.loads((repo/'bindings/types'/f'{lang}.json').read_text()) for lang in ('c','cpp','csharp')]
+maps = Path(sys.argv[2]).resolve().parents[1]/'share/sunfleck/types'
+if not maps.is_dir(): maps = repo/'bindings/types'
+catalogs = [json.loads((maps/f'{lang}.json').read_text(encoding='utf-8')) for lang in ('c','cpp','csharp')]
 rows=[]
 for element in schema['elements']:
     name = element['name']; props = element['attributes']
@@ -55,10 +58,20 @@ for element in schema['elements']:
         value = ('M0,0 L10,0 L0,10 Z' if key == 'Data' else '{Binding Action}' if key == 'Command' else '1,0,0,1,3,4' if key in ('RenderTransform','LayoutTransform') else '0.25,0.5' if key == 'RenderTransformOrigin' else '0.375' if key == 'Opacity' else '0' if key == 'Margin' else 'anchor' if key == 'Anchor' else 'node' if key == 'Id'
             else 'Auto,2*' if key in ('RowDefinitions','ColumnDefinitions') else '23.5' if prop['type'] in ('number','length') else '#80402010' if prop['type']=='color' else '1,2,3,4' if prop['type'] in ('thickness','cornerRadius') else str(prop.get('minimum',0)) if prop['type']=='integer' else prop['values'][0] if prop.get('values') else 'sample')
         if key == 'ItemsSource': value = '{Binding Rows}'
+        if key in ('SelectedItem', 'SelectedItems'): value = '{Binding Selection}'
+        if key == 'OverlayOpacity': value = '0.5'
+        if key == 'Maximum': value = '200'
+        if key == 'SmallChange': value = '5'
         if key == 'Template': value = 'a:Face'
         attrs = f'{key}="{value}"' + (' Command="{Binding Action}"' if key == 'CommandMode' else '')
         status, message = validate(document(name,attrs), name if key == 'Template' else None); checked += 1
         if status: errors.append(f'{name}.{key}: {message}')
+        if prop.get('aliasOf') or key == 'IsChecked':
+            for literal in prop.get('values', []):
+                status, message = validate(document(name, f'{key}="{literal}"'))
+                if status: errors.append(f'{name}.{key}={literal}: {message}')
+            status, _ = validate(document(name, f'{key}="{value}" {prop.get("aliasOf","Value")}="0"'))
+            if not status: errors.append(f'{name}.{key}: duplicate alias accepted')
         if prop.get('binding'):
             status, message = validate(document(name,f'{key}="{{Binding Value, Mode=OneWay}}"'))
             if status: errors.append(f'{name}.{key} binding: {message}')

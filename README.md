@@ -2,11 +2,14 @@
 
 Fleck 语言服务、VS Code 和 Visual Studio 扩展。使用同平台的桌面 SDK 构建，.NET 版本为 10。
 
+以下命令使用同一工作区的 SDK 和文档字体。单独检出 DevTools 时，请将 `$sdk` 和 `$font` 设为本机的 SDK 目录和可读的 TrueType 字体路径。
+
 ```powershell
 $sdk = (Resolve-Path ../sdk/local/windows-x64).Path
 dotnet build tools/development/Sunfleck.Development.csproj -c Release "-p:SunfleckSdkRoot=$sdk" -o out/devtools/tools/development
 dotnet build Sunfleck.DevTools.slnx "-p:SunfleckSdkRoot=$sdk"
-dotnet build tests/csharp/Sunfleck.Tests.csproj "-p:SunfleckSdkRoot=$sdk" "-p:SunfleckTestFont=C:/Fonts/NotoSansMono.ttf" -o out/tests
+$font = (Resolve-Path ../docs/site/assets/fonts/NotoSansMono.ttf).Path
+dotnet build tests/csharp/Sunfleck.Tests.csproj "-p:SunfleckSdkRoot=$sdk" "-p:SunfleckTestFont=$font" -o out/tests
 dotnet out/tests/Sunfleck.Tests.dll --components
 ```
 
@@ -16,11 +19,37 @@ Visual Studio 通过解决方案打开，VS Code 的打包说明见 [扩展 READ
 
 补发已有标签时，在 GitHub Actions 从默认分支运行 **Publish editor extensions**，将 `release_tag` 填为已有标签，并将 `editor` 保持为 `auto`。工作流会从该标签的提交构建并上传资产。留空 `release_tag` 时可手动验证构建，生成的 VSIX 可在 Actions 中下载。
 
-DevTools 1.3.0 配套 Core SDK `v1.3.0`。工作流按手动输入 `sdk_tag`、仓库变量 `SUNFLECK_SDK_TAG`、默认 `v1.3.0` 的顺序选取 SDK，解包后先运行 Model 命名空间测试。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
+DevTools 1.3.1 配套 Core SDK `v1.3.1`。工作流按手动输入 `sdk_tag`、仓库变量 `SUNFLECK_SDK_TAG`、默认 `v1.3.1` 的顺序选取 SDK，解包后先运行 Model 命名空间测试。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
 
 发布编辑器前，先确认配套 Core Release 已提供 Windows x64、Linux x64 和 macOS ARM64 的 SDK，再以留空 `release_tag` 的方式运行编辑器构建矩阵，检查产物和加载的语言服务版本。Windows 的复验步骤见 [模型语义验收](tests/development/SEMANTICS.md)。
 
 组件生成器与服务需配套使用 Roslyn 5.0。构建 Core 组件生成器时使用 .NET SDK 10.0.1xx。若旧 SDK 的生成器是用 .NET 11 编译的，需要先重建配套生成器。
+
+## 检查控件属性
+
+语言服务从配套 SDK 读取可用的属性、绑定方向、别名和字面量。悬停控件可以看到直接基类，悬停属性可以看到声明类型。按 F12 会打开当前 C、C++ 或 C# 工程选用的 SDK 中的实际声明。
+
+在支持三态和范围属性的 SDK 上，可将以下示例保存为 Fleck 页面。
+
+```xml
+<Window xmlns="urn:sunfleck:v1" Title="控件属性">
+  <StackPanel Spacing="8">
+    <CheckBox Text="同步文件夹" IsThreeState="true" IsChecked="null" Height="72"/>
+    <RadioButton Text="本地" IsChecked="true"/>
+    <RadioButton Text="云端" IsChecked="false"/>
+    <Switch Text="自动同步" IsChecked="true"/>
+    <Slider Minimum="10" Maximum="200" SmallChange="5" Value="75"/>
+    <ComboBox SelectedIndex="1">
+      <ListItem Text="节省流量"/>
+      <ListItem Text="标准"/>
+    </ComboBox>
+  </StackPanel>
+</Window>
+```
+
+在 `IsChecked` 的引号内请求补全，可查看该控件支持的所有状态。CheckBox 的 `null` 在 VS Code 和 Visual Studio 的只读属性面板中显示为“null（半选）”。同一控件已设置 `IsChecked`、`SelectedIndex` 或 TreeItem 的 `IsExpanded` 时，补全会排除对应的 `Value`。在对象树中仍可核对实际值。
+
+范围控件会根据静态的 `Minimum`、`Maximum` 检查 `Value`。边界来自绑定或动态资源时，由运行时确定有效范围。绑定命令参数时可补全字符串、布尔、整数、浮点数和模型。选择控件的 `SelectedItem` 可绑定到模型对象，`SelectedIndex` 从零开始。
 
 ## 自动连接
 

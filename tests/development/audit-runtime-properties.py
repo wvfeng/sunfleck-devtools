@@ -4,7 +4,7 @@ Usage: python audit-runtime-properties.py schema.json native.dll report.md
 import ctypes as c
 import json
 import sys
-from audit_template import register_template
+from audit_template import register_template, style_target
 from pathlib import Path
 schema = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8-sig'))
 native = c.CDLL(str(Path(sys.argv[2]).resolve()))
@@ -36,15 +36,13 @@ def document(name,attrs):
       'DockGroup':'<DockDocument Id="doc"/>','TabView':'<TabItem/>','NavigationView':'<TabItem/>',
       'ComboBox':'<ListItem/>','ListView':'<ListItem/>'}.get(name,'')
     if 'ItemsSource=' in attrs: content=''
+    if 'SelectedIndex=' in attrs:
+        content += '<DockDocument Id="second"/>' if name=='DockGroup' else content
     node=f'<{name} Id="probe" {attrs}>{content}</{name}>'
     parent={'Run':'TextBlock','Span':'TextBlock','ListItem':'ListView','TabItem':'TabView','TreeItem':'TreeView','DockDocument':'DockGroup','DockTool':'DockGroup'}.get(name)
     if parent: node=f'<{parent}>{node}</{parent}>'
     if name in ('DockSplit','DockGroup','DockDocument','DockTool'): node=f'<DockHost>{node}</DockHost>'
-    target = name
-    if 'ItemContainerStyle=' in attrs:
-        target = {'ItemsControl':'TextBlock', 'TreeView':'TreeItem', 'DataGrid':'DataGridRow',
-                  'TabView':'TabItem', 'NavigationView':'TabItem', 'MenuBar':'ContentPresenter',
-                  'ToolBar':'ContentPresenter', 'ListView':'ListItem', 'ComboBox':'ListItem'}[name]
+    target = style_target(name,attrs)
     resources = f'<Window.Resources><Style Key="sample" TargetType="{target}"/></Window.Resources>' if 'Style=' in attrs else ''
     return f'<Window xmlns="urn:sunfleck:v1" xmlns:a="urn:audit" Width="400" Height="300">{resources}<StackPanel><Label Id="anchor"/>{node}</StackPanel></Window>'
 
@@ -59,7 +57,7 @@ def snapshot(name,attrs):
         def get(_,out): out.contents.kind=4; out.contents.command=command.value; return 0
         getter=Getter(get); prop=Property(c.sizeof(Property),1,b'Action',4,getter,None,None)
         assert native.ui_model_add_property(model,c.byref(prop))==0
-        if 'ItemsSource=' in attrs:
+        if 'ItemsSource=' in attrs or 'SelectedItems=' in attrs:
             rows=c.c_void_p()
             assert native.ui_model_create(app,c.byref(rows))==0
             assert native.ui_model_enable_text_collection(rows)==0
@@ -67,6 +65,11 @@ def snapshot(name,attrs):
             rows_getter=Getter(get_rows)
             rows_prop=Property(c.sizeof(Property),1,b'Rows',5,rows_getter,None,None)
             assert native.ui_model_add_property(model,c.byref(rows_prop))==0
+        if 'SelectedItem=' in attrs:
+            def get_item(_,out): out.contents.kind=5; out.contents.command=None; return 0
+            item_getter=Getter(get_item)
+            item_prop=Property(c.sizeof(Property),1,b'Selection',5,item_getter,None,None)
+            assert native.ui_model_add_property(model,c.byref(item_prop))==0
         raw=document(name,attrs).encode(); diagnostic=Diagnostic()
         if 'Template=' in attrs: register_template(native,app,name,diagnostic)
         status=native.ui_app_load_fleck_with_model(app,raw,len(raw),model if '{Binding' in attrs else None,None,c.byref(diagnostic))
@@ -94,8 +97,15 @@ for element in schema['elements']:
           'RowDefinitions':'Auto,2*','ColumnDefinitions':'Auto,2*','HorizontalScrollBarVisibility':'Visible','VerticalScrollBarVisibility':'Hidden','Stretch':'Fill','LayoutTransform':'1,0,0,1,3,4','RenderTransform':'1,0,0,1,3,4','RenderTransformOrigin':'0.25,0.5','Opacity':'0.375','Canvas.Left':'-4.5','Canvas.Top':'7.25','Panel.ZIndex':'-3','Grid.Row':'1','Grid.Column':'1','Grid.RowSpan':'2','Grid.ColumnSpan':'2',
           'TabIndex':'7','IsFocusScope':'true','Template':'a:Face','Weight':'3','Spacing':'5','Padding':'4','Ratio':'37','Dock':'Right',
           'HorizontalAlignment':'Center','VerticalAlignment':'Bottom','Orientation':'Vertical',
-          'Title':'Test title','Icon':'test','Value':'0' if prop.get('maximumFrom') else '1'}.get(key,'false')
+          'Title':'Test title','Icon':'Save','Appearance':'Primary','Overflow':'Never',
+          'IsChecked':'true','IsThreeState':'true','IsExpanded':'true','SelectedIndex':'1',
+          'SelectedItem':'{Binding Selection, Mode=OneWay}','SelectedItems':'{Binding Rows}',
+          'ItemModel':'AuditRow','OverlayOpacity':'0.5','Severity':'Success','Source':'Save' if name=='Icon' else 'sample',
+          'Minimum':'10','Maximum':'200','SmallChange':'5','X1':'2.5','Y1':'3.5','X2':'18.5','Y2':'17.5',
+          'Value':'0' if prop.get('maximumFrom') else '1'}.get(key,'false')
         attrs=f'{key}="{value}"'+(' Command="{Binding Action}"' if key=='CommandMode' else '')
+        if key=='Minimum': attrs+=' Value="50"'
+        if key=='Maximum': attrs+=' Value="150"'
         if key in ('Width','Height') and name in ('Popup','Dialog','Tooltip','ContextMenu'): attrs+=' Value="1"'
         try:
             result=snapshot(name,attrs); actual=next(p['value'] for p in result['properties'] if p['name']==key)
@@ -103,8 +113,22 @@ for element in schema['elements']:
             if prop['type'] in ('thickness','cornerRadius'): wanted=[float(x) for x in value.split(',')]
             if prop['type']=='color': wanted=value.upper()
             if key=='Template': wanted='urn:audit:Face'
+            if key=='ItemModel': wanted=None # The type hint is consumed by the editor, not retained in the runtime model.
+            if key=='SelectedItem': wanted=None
+            if key=='SelectedItems': wanted='Attached'
             if name=='PasswordBox' and key=='Text': wanted='' # Never disclose secrets through the inspector.
             assert actual==wanted,f'{actual!r} != {wanted!r}'
+            if prop.get('aliasOf')=='Value' or key in ('Minimum','Maximum'):
+                state=next(p['value'] for p in result['properties'] if p['name']=='Value')
+                target=50 if key=='Minimum' else 150 if key=='Maximum' else int(actual)
+                assert state==target,f'Value={state!r}, expected {target!r}'
+            if key=='SmallChange':
+                unit=snapshot(name,'SmallChange="1"')
+                assert next(p['value'] for p in unit['properties'] if p['name']==key)==1
+            if key=='IsChecked' and 'null' in prop.get('values', []):
+                mixed=snapshot(name,'IsChecked="null"')
+                fields={entry['name']:entry['value'] for entry in mixed['properties']}
+                assert fields['IsChecked'] is None and fields['Value']==2, 'mixed state did not round-trip'
             assignments+=1; checked.append(key)
             if key in ('Width','Height') and name not in ('DockSplit','DockGroup','DockDocument','DockTool','Run','Span'):
                 bounds=result['bounds']; size=bounds[2]-bounds[0] if key=='Width' else bounds[3]-bounds[1]
@@ -121,7 +145,7 @@ report=['# Built-in runtime property audit','',f'{len(rows)} tags; {defaults} de
  '- Weight acts in Grid/Flex. Dock acts in DockPanel (last child fills). Explicit Width fixes the track; Auto tracks use Weight and Flex grows from MinWidth.',
  '- Auto can stretch in the parent slot. Spacing is container-specific. Grid children in the same cell overlap. Dock structural nodes are controlled by the Dock workspace.',
  '- Run/Span retain assigned property values but have no independent layout slot; paragraph ranges determine their geometry.',
- '- Image/Icon pixels and DocumentView document state are supplied through their dedicated APIs, not a Fleck Source attribute.','',
+ '- Image and Icon accept Source references. The audit checks the references, leaving pixel loading and DocumentView document state to their dedicated APIs.','',
  '| Element | Defaults | Explicit values checked |','|---|---:|---|',*rows,'','## Failures','',*(errors or ['None.']),'']
 Path(sys.argv[3]).write_text('\n'.join(report),encoding='utf-8')
 print(json.dumps(dict(defaults=defaults,assignments=assignments,geometry=geometry,errors=errors),indent=2))

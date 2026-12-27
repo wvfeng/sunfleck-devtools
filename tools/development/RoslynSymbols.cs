@@ -269,6 +269,9 @@ internal sealed partial class RoslynSymbols(IReadOnlyList<string> files, bool tr
     {
         SpecialType.System_String => "string",
         SpecialType.System_Boolean => "bool",
+        // PropertyModel preserves bool? as an integer so a mixed check state can round-trip.
+        _ when type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
+            TypeArguments: [{ SpecialType: SpecialType.System_Boolean }] } => "integer",
         SpecialType.System_Single or SpecialType.System_Double => "number",
         SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_UInt16 or
             SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 => "integer",

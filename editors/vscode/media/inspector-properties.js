@@ -21,7 +21,9 @@ function renderProperties(node) {
         }
         for (const property of properties) {
             const row = document.createElement('tr'), name = document.createElement('th'), value = document.createElement('td');
-            name.textContent = property.name; value.textContent = format(property.value);
+            name.textContent = property.name;
+            value.textContent = property.name === 'IsChecked' && property.value === null
+                ? t('null（半选）', 'null (mixed)') : format(property.value);
             const hints = [property.description, Object.hasOwn(property, 'defaultValue') ? `${t("默认值", "Default")}: ${format(property.defaultValue)}` : '', property.valueSource ? `${t('值来源', 'Value source')}: ${property.valueSource}` : '', Object.hasOwn(property, 'effectiveValue') ? `${t('有效值', 'Effective value')}: ${format(property.effectiveValue)}` : '', property.readOnly ? t('只读', 'Read only') : ''].filter(Boolean);
             row.title = hints.join('\n'); row.append(name, value);
             if (hasDefaults) { const cell = document.createElement('td'); cell.textContent = format(property.defaultValue); row.append(cell); }

@@ -298,7 +298,13 @@ internal sealed partial class LanguageCatalog
                 var sources = new JsonArray();
                 foreach (var state in builtin["templateStates"]?.AsArray() ?? new JsonArray())
                 {
-                    sources.Add(new JsonObject { ["name"] = state!.GetValue<string>(), ["type"] = "bool", ["templateState"] = true });
+                    var field = state!.GetValue<string>();
+                    var source = builtin["attributes"]!.AsArray()
+                        .FirstOrDefault(a => a?["name"]?.GetValue<string>() == field)?["source"];
+                    sources.Add(new JsonObject
+                    {
+                        ["name"] = field, ["type"] = "bool", ["templateState"] = true, ["source"] = source?.DeepClone()
+                    });
                 }
                 foreach (var property in builtin["attributes"]!.AsArray())
                 {

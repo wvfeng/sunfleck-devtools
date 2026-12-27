@@ -3,7 +3,39 @@ const assert = require('node:assert/strict');
 const Module = require('node:module');
 const { pathToFileURL } = require('node:url');
 const path = require('node:path');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+function checkMixedState() {
+    function element() {
+        return { children: [], append(...nodes) { this.children.push(...nodes); }, replaceChildren() { this.children = []; } };
+    }
+    const panel = element();
+    let deliver;
+    const document = { documentElement: { lang: 'zh' }, getElementById: () => panel, createElement: element };
+    const source = fs.readFileSync(path.resolve(__dirname, '../../editors/vscode/media/inspector-properties.js'), 'utf8');
+    vm.runInNewContext(source, {
+        document, window: { addEventListener: (event, callback) => { deliver = callback; } },
+        acquireVsCodeApi: () => ({ postMessage() {} })
+    });
+    for (const [language, expected] of [['zh', 'null（半选）'], ['en', 'null (mixed)']]) {
+        document.documentElement.lang = language;
+        const node = { type: 'CheckBox', properties: [
+            { name: 'IsChecked', value: null, defaultValue: false },
+            { name: 'IsThreeState', value: true },
+            { name: 'CommandParameter', value: null }
+        ] };
+        deliver({ data: { type: 'properties', node } });
+        const rows = panel.children[3].children;
+        assert.equal(rows[1].children[1].textContent, expected);
+        assert.equal(rows[1].children[2].textContent, 'false');
+        assert.equal(rows[2].children[1].textContent, 'true');
+        assert.equal(rows[3].children[1].textContent, '—');
+    }
+}
+
 async function run() {
+    checkMixedState();
     let receive, changed, visibility;
     const resolvers = new Map(), registrations = new Set();
     const messages = [], hovers = [], commands = [];

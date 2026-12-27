@@ -10,6 +10,7 @@ internal static class ElementTypeTests
     internal static void Run()
     {
         var catalog = new LanguageCatalog();
+        ControlContractTests.Run();
         const string dictionaryPrefix = "<Window xmlns='urn:sunfleck:v1'><Window.Resources><ResourceDictionary Source='sunfleck:";
         var dictionaryKeys = LanguageFeatures.Complete(catalog, new FleckDocument(dictionaryPrefix), dictionaryPrefix.Length)
             .Select(item => item?["label"]?.GetValue<string>()).ToArray();
@@ -456,14 +457,13 @@ internal static class ElementTypeTests
                         }
                         if (type["group"]!.GetValue<string>() == "" && property["name"]!.GetValue<string>() == "Padding") {
                             var declaringType = property["declaringType"]!.GetValue<string>();
-                            if (type["className"]!.GetValue<string>().EndsWith("ToggleButton", StringComparison.Ordinal))
-                            {
-                                Check(declaringType == type["className"]!.GetValue<string>(), "ToggleButton declares its own Padding");
-                            }
-                            else
-                            {
-                                Check(declaringType.EndsWith("LayoutElement", StringComparison.Ordinal), "Layout attribute navigates to layout base");
-                            }
+                            var owner = declaringType.Split(new[] { '.', ':' }, StringSplitOptions.RemoveEmptyEntries).Last();
+                            var declaration = property["line"]!.GetValue<int>() - 1;
+                            var nearestClass = language == "c"
+                                ? sourceLines[declaration]
+                                : sourceLines.Take(declaration).Last(line => line.Contains("class ", StringComparison.Ordinal));
+                            Check(nearestClass.Contains(owner, StringComparison.Ordinal),
+                                $"{language}: Padding must navigate to its declaring base {owner}");
                         }
                     }
                 }

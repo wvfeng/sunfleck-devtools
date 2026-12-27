@@ -15,8 +15,12 @@ internal sealed partial class LanguageCatalog
     {
         componentAttributeSources.Clear();
         foreach (var element in BuiltInElements()) {
-            element.Remove("source"); element.Remove("className");
-            foreach (var attribute in element["attributes"]!.AsArray().OfType<JsonObject>()) { attribute.Remove("source"); }
+            element.Remove("source"); element.Remove("className"); element.Remove("baseType");
+            foreach (var attribute in element["attributes"]!.AsArray().OfType<JsonObject>())
+            {
+                attribute.Remove("source");
+                attribute.Remove("declaringType");
+            }
         }
         string configPath = Path.Combine(directory, "fleck.project.json");
         string sdk = Path.Combine(directory, "sdk");
@@ -59,9 +63,11 @@ internal sealed partial class LanguageCatalog
             if (updates.Count == 0) { throw new InvalidDataException("Empty Fleck SDK declaration map."); }
             foreach (var (element, entry, properties) in updates) {
                 element["source"] = Location(entry); element["className"] = entry["className"]!.DeepClone();
+                element["baseType"] = entry["baseType"]?.DeepClone();
                 foreach (var attribute in element["attributes"]!.AsArray().OfType<JsonObject>()) {
                     if (properties.TryGetValue(attribute["name"]!.GetValue<string>(), out var property)) {
                         attribute["source"] = Location(property);
+                        attribute["declaringType"] = property["declaringType"]?.DeepClone();
                     }
                 }
             }
@@ -93,9 +99,13 @@ internal sealed partial class LanguageCatalog
             if (element is null) { continue; }
             element["source"] = Source(type.Line);
             element["className"] = type.Type.FullName;
+            element["baseType"] = type.Type.BaseType?.FullName;
             foreach (var property in type.Properties) {
                 if (element["attributes"]?.AsArray().OfType<JsonObject>().FirstOrDefault(a => a["name"]?.GetValue<string>() == property.Name) is not { } attribute) { continue; }
                 attribute["source"] = Source(property.Line);
+                attribute["declaringType"] = type.Type.GetField(property.Name.Replace(".", "") + "Property",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static |
+                    System.Reflection.BindingFlags.FlattenHierarchy)?.DeclaringType?.FullName;
                 attribute["binding"] = property.Bindable;
                 attribute["twoWay"] = property.TwoWay;
                 attribute["defaultMode"] = property.Mode;

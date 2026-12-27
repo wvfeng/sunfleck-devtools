@@ -1,5 +1,25 @@
 # 开发工具测试入口
 
+## 控件与属性
+
+在 DevTools 仓库根目录按 [构建说明](../../README.md) 构建语言服务及测试程序。以下命令使用同一套 SDK 的编译器、类型目录和运行库，检查声明、绑定、定义跳转、属性默认值、赋值和实际尺寸。
+
+```powershell
+$sdk = (Resolve-Path ../sdk/local/windows-x64).Path
+$env:SUNFLECK_TEST_SDK = $sdk
+& "$sdk/bin/fleckc.exe" --schema out/tests/schema.json
+python tests/development/audit-element-properties.py out/tests/schema.json "$sdk/bin/sunfleck_native.dll" out/tests/attributes.md
+python tests/development/audit-runtime-properties.py out/tests/schema.json "$sdk/bin/sunfleck_native.dll" out/tests/runtime.md
+dotnet out/tests/Sunfleck.Tests.dll --components
+node tests/development/inspector-tree.js
+node tests/development/inspector-client.js out/devtools/tools/development/Sunfleck.Development.dll
+node tests/development/lsp-smoke.js out/devtools/tools/development/Sunfleck.Development.dll
+```
+
+在配套的 SDK 上，组件测试覆盖三态、属性别名互斥、范围边界和绑定候选过滤。运行时检查会加载真实的无窗口页面，核对半选时 `IsChecked` 为 `null` 且 `Value` 为 2。编辑器面板测试还会区分半选与无值。
+
+语言服务测试会在 C++ 项目里验证属性定义跳转，并在 Roslyn 加载 C# 项目后检查 `bool?` 三态绑定。设置 `$env:SUNFLECK_REQUIRE_MSBUILD = '1'` 后运行 `lsp-smoke.js`，可将 Roslyn 未就绪视为测试失败。
+
 ## 大页面和截断回归
 
 使用相同版本的桌面 SDK 构建 `tests/csharp/Sunfleck.Tests.csproj`，保留输出目录内的语言服务与运行时。下面的命令在测试输出目录执行。
@@ -17,7 +37,7 @@ dotnet Sunfleck.Tests.dll --inspector-stress
 
 ## 其他测试入口
 
-所有命令从仓库根目录执行。依赖和基础构建见 [构建与测试](https://github.com/wvfeng/sunfleck-core/blob/v1.3.0/docs/building.md)，当前验证范围见 [验证与复现](https://github.com/wvfeng/sunfleck-core/blob/v1.3.0/docs/validation.md)。桌面运行时调试使用 Named Pipe，Web 检查器通过本机 HTTP 连接。测试结果和截图可单独保存。
+所有命令从仓库根目录执行。依赖和基础构建见 [构建与测试](https://github.com/wvfeng/sunfleck-core/blob/v1.3.1/docs/building.md)，当前验证范围见 [验证与复现](https://github.com/wvfeng/sunfleck-core/blob/v1.3.1/docs/validation.md)。桌面运行时调试使用 Named Pipe，Web 检查器通过本机 HTTP 连接。测试结果和截图可单独保存。
 
 ## Web 检查器回归
 
@@ -103,11 +123,11 @@ Pipe 宿主默认加载扩展源码及 `out/windows-dev/service`，可用 `-Exte
 
 [vscode-acceptance.ps1](vscode-acceptance.ps1) 保留 `base`、`diagnostics`、`formatting`、`model-switch`、`multi-root`、`folder-task` 六个默认组，另提供 `editing`、`unicode`、`f12`、`components` 和各语言的 `demo-*` 可选组。诊断与对象树使用内存 Pipe 夹具，其余语言查询通过真实 VS Code API 进入随包服务。
 
-在 Windows 上使用 PowerShell 7、Node、VS Code 和 .NET。从 DevTools 根目录运行，按实际构建目录调整下面的路径。`base`、`model-switch`、`multi-root`、`f12` 使用 [开发工具构建](https://github.com/wvfeng/sunfleck-core/blob/v1.3.0/docs/building.md#开发工具构建) 导出的 Counter 模型。`model-switch` 还会在切换模型配置后重启语言服务，检查定义位置、枚举补全和冲突诊断。
+在 Windows 上使用 PowerShell 7、Node、VS Code 和 .NET。从 DevTools 根目录运行，按实际构建目录调整下面的路径。`base`、`model-switch`、`multi-root`、`f12` 使用 [开发工具构建](https://github.com/wvfeng/sunfleck-core/blob/v1.3.1/docs/building.md#开发工具构建) 导出的 Counter 模型。`model-switch` 还会在切换模型配置后重启语言服务，检查定义位置、枚举补全和冲突诊断。
 
 ```powershell
 $test = './tests/development/vscode-acceptance.ps1'
-$package = 'out/1.3.0/Sunfleck-VSCode-win-x64.vsix'
+$package = 'out/1.3.1/Sunfleck-VSCode-win-x64.vsix'
 $models = @{
     BuildDirectory = '../core/out/templates-v2'
     CSharpModel = '../core/out/check-110/counter/CounterFleck.fleckmodel.json'

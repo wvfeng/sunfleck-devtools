@@ -12,6 +12,10 @@
 
 ## 编辑与导航
 
+配套 SDK 支持三态时，在 `<CheckBox IsThreeState="true" IsChecked="null"/>` 的 `IsChecked` 上按 F12，可跳到实际声明该属性的基类。选中运行时对象后，属性面板显示“null（半选）”。已填写 `IsChecked` 后，编辑器会从属性补全中移除与它共用状态的 `Value`。同样的规则适用于选择控件的 `SelectedIndex` 和 TreeItem 的 `IsExpanded`。
+
+在 `<Slider Minimum="10" Maximum="200" SmallChange="5" Value="75"/>` 的 `Value` 上悬停可查看实际声明的范围。静态边界颠倒或字面量超出范围时，编辑器会标记对应属性。
+
 Fleck 默认在保存时格式化。要关闭此行为，在设置中将 `[fleck]` 下的 `editor.formatOnSave` 设为 `false`。使用 `sunfleck.modelFiles` 指定构建生成的 `.fleckmodel.json` 文件。
 
 已有编译数据库且配置了可用 LLVM 时，启动索引会并行查询编辑器和 Clang。ElementName 可跳到同一模板中的 Id，RelativeSource 支持 Self 和按类型查找祖先。

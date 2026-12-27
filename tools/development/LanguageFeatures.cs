@@ -128,7 +128,9 @@ internal static class LanguageFeatures
         string prefix = binding.Path.Value[..index];
         int start = prefix.LastIndexOf('.') + 1;
         int end = binding.Path.Value.IndexOf('.', index);
-        bool twoWay = Option(Binding(binding.Attribute, binding.Tag)!, "Mode") == "TwoWay";
+        string mode = Option(Binding(binding.Attribute, binding.Tag)!, "Mode", "Default");
+        bool twoWay = mode == "TwoWay" || mode == "Default" &&
+            catalog.Attribute(document, binding.Tag, binding.Attribute.Name)?["defaultMode"]?.GetValue<string>() == "TwoWay";
         foreach (var property in BindingResolver.ProjectModel("", members)["properties"]!.AsArray().OfType<JsonObject>())
         {
             string name = property["path"]!.ToString();
@@ -378,20 +380,42 @@ internal static class LanguageFeatures
             word--;
         }
         string attributePrefix = document.Text[word..offset];
-        foreach (var candidate in catalog.Element(document, tag)?["attributes"]?.AsArray() ?? [])
+        var element = catalog.Element(document, tag);
+        var declared = tag.Attributes.Where(a => a.Start != word)
+            .Select(a => PropertySlot(element, a.Name)).ToHashSet(StringComparer.Ordinal);
+        foreach (var candidate in element?["attributes"]?.AsArray() ?? [])
         {
             string name = candidate!["name"]!.GetValue<string>();
-            if (name.StartsWith(attributePrefix, StringComparison.OrdinalIgnoreCase) && !tag.Attributes.Any(existing => existing.Name == name && existing.Start != word))
+            if (name.StartsWith(attributePrefix, StringComparison.OrdinalIgnoreCase) &&
+                !declared.Contains(PropertySlot(element, name, candidate)))
             {
                 var existing = tag.Attributes.FirstOrDefault(value => value.Start == word);
                 bool hasValue = existing is not null && existing.ValueStart > existing.Start + existing.Name.Length;
                 var item = Item(document, name, word, existing is null ? offset : existing.Start + existing.Name.Length,
                     hasValue ? name : name + (snippets ? "=\"$0\"" : "=\""), candidate["type"]?.GetValue<string>(), 10);
                 item["insertTextFormat"] = snippets && !hasValue ? 2 : 1;
+                if (LegacyActionValue(element, candidate, name))
+                {
+                    item["sortText"] = "~Value";
+                    item["detail"] = catalog.Localize("兼容属性，默认外观不显示该值", "Legacy value without a default visual indicator");
+                }
                 items.Add(item);
             }
         }
         return items;
+    }
+
+    private static bool LegacyActionValue(JsonObject? element, JsonNode property, string name) =>
+        property["legacy"]?.GetValue<bool>() ??
+        (name == "Value" && element?["name"]?.GetValue<string>() is "Button" or "Hyperlink");
+
+    private static string PropertySlot(JsonObject? element, string name, JsonNode? attribute = null)
+    {
+        attribute ??= element?["attributes"]?.AsArray()
+            .FirstOrDefault(a => a?["name"]?.GetValue<string>() == name);
+        // Earlier SDKs exposed IsChecked without the alias metadata.
+        return attribute?["aliasOf"]?.GetValue<string>() ??
+            (name == "IsChecked" && element?["name"]?.GetValue<string>() is "CheckBox" or "ToggleButton" ? "Value" : name);
     }
 
     private static IEnumerable<string> Ancestors(FleckDocument.Tag? tag)
@@ -423,6 +447,7 @@ internal static class LanguageFeatures
             if (target?["readOnly"]?.GetValue<bool>() == true) { return false; }
             return target?["type"]?.GetValue<string>() == type;
         }
+        var schema = catalog.Attribute(document, tag, attribute.Name);
         return attribute.Name switch
         {
             "Command" => type == "command" && CommandSupports(tag, property),
@@ -438,7 +463,10 @@ internal static class LanguageFeatures
             "CornerRadius" => type == "cornerRadius",
             "Spacing" or "Padding" => type is "integer" or "number",
             "Weight" => type == "integer",
-            "IsEnabled" or "IsHitTestVisible" => type == "bool",
+            "IsChecked" when schema?["binding"]?.GetValue<bool>() == true => type is "bool" or "integer" or "number",
+            "SelectedIndex" when schema?["binding"]?.GetValue<bool>() == true => type is "integer" or "number",
+            "Minimum" or "Maximum" or "SmallChange" when schema?["binding"]?.GetValue<bool>() == true => type == "integer",
+            "IsExpanded" when schema?["aliasOf"]?.GetValue<string>() == "Value" => type is "bool" or "integer" or "number",
             "CornerMode" or "ChildCornerMode" or "Visibility" or "FontWeight" or "FontStyle" or "FontStretch" or "TextAlignment" or "TextWrapping" or "TextTrimming" or "TextDecorations" or "FlowDirection" => type == "enum",
             "FontSize" or "LineHeight" or "Opacity" => type == "number",
             "LayoutTransform" or "RenderTransform" => type == "matrix",
@@ -451,8 +479,12 @@ internal static class LanguageFeatures
                     (child.Name == tag.Name + ".ContentTemplate" || child.Name == tag.Name + ".ContentTemplateSelector"))
                 => !twoWay && type is "model" or "string",
             "Text" or "Content" => twoWay ? type == "string" : type is "string" or "bool" or "integer" or "number",
-            "Value" when catalog.Attribute(document, tag, "Value")?["binding"]?.GetValue<bool>() == true =>
-                type is "integer" or "number" || type == "bool" && tag.Name is "CheckBox" or "RadioButton" or "Switch" or "ToggleButton",
+            "Value" when schema?["binding"]?.GetValue<bool>() == true =>
+                type is "integer" or "number" || type == "bool" &&
+                (schema["values"]?.AsArray().Any(v => v?.GetValue<string>() == "true") == true ||
+                 catalog.Attribute(document, tag, "IsExpanded")?["aliasOf"]?.GetValue<string>() == "Value"),
+            _ when schema?["binding"]?.GetValue<bool>() == true && schema["type"]?.GetValue<string>() is "bool" or "string" =>
+                type == schema["type"]!.GetValue<string>(),
             _ => false
         };
     }
@@ -545,6 +577,27 @@ internal static class LanguageFeatures
             return null;
         }
         string description = attribute is null ? tag.Name + (schema["className"] is { } className ? "\n" + className + (schema["baseType"] is { } baseType ? " : " + baseType : "") : "") : $"{tag.Name}.{attribute.Name}: {schema["type"]}";
+        if (schema["declaringType"] is JsonValue owner)
+        {
+            description += catalog.Localize($"\n声明于 {owner}", $"\nDeclared on {owner}");
+        }
+        if (attribute is not null)
+        {
+            var elementType = catalog.Element(document, tag);
+            var slot = PropertySlot(elementType, attribute.Name);
+            if (slot != attribute.Name)
+            {
+                description += catalog.Localize($"\n与 {slot} 共用状态，同一元素只设置其中一项。", $"\nShares state with {slot}. Set only one on this element.");
+            }
+            if (LegacyActionValue(elementType, schema, attribute.Name))
+            {
+                description += catalog.Localize("\n保留用于兼容旧回调。默认外观不显示该值。", "\nRetained for existing callbacks. The default appearance does not show this value.");
+            }
+            if (attribute.Name == "CommandParameter")
+            {
+                description += catalog.Localize("\n绑定支持字符串、布尔值、整数、浮点数和模型。", "\nBindings accept strings, booleans, integers, numbers and models.");
+            }
+        }
         if (schema["dynamicResource"]?.GetValue<bool>() == true)
         {
             description += catalog.Localize("\n支持 DynamicResource。", "\nSupports DynamicResource.");
@@ -557,7 +610,19 @@ internal static class LanguageFeatures
         {
             description += catalog.Localize("\n取值：", "\nValues: ") + string.Join(", ", values.Select(value => value!.GetValue<string>()));
         }
-        if (schema["minimum"] is JsonValue minimum && schema["maximum"] is JsonValue maximum)
+        if (attribute?.Name == "Value" && TryLimits(catalog, document, tag, out long lower, out long upper))
+        {
+            description += catalog.Localize($"\n范围为 {lower} … {upper}", $"\nRange {lower} … {upper}");
+        }
+        else if (schema["minimumFrom"] is JsonValue low && schema["maximumFrom"] is JsonValue high)
+        {
+            description += catalog.Localize($"\n范围由 {low} 和 {high} 决定。", $"\nBounded by {low} and {high}.");
+        }
+        else if (schema["maximumFrom"]?.ToString() == "children.count-1")
+        {
+            description += catalog.Localize("\n从 0 开始，最大索引为选项数减一。", "\nZero-based index, up to item count minus one.");
+        }
+        else if (schema["minimum"] is JsonValue minimum && schema["maximum"] is JsonValue maximum)
         {
             description += catalog.Localize("\n范围：", "\nRange: ") + minimum + " … " + maximum;
         }
@@ -826,6 +891,24 @@ internal static class LanguageFeatures
         return new JsonObject { ["data"] = data };
     }
 
+    private static bool TryLimits(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag tag, out long lower, out long upper)
+    {
+        lower = upper = 0;
+        var value = catalog.Attribute(document, tag, "Value");
+        if (value?["minimumFrom"]?.GetValue<string>() is not { } low ||
+            value["maximumFrom"]?.GetValue<string>() is not { } high ||
+            catalog.Attribute(document, tag, low) is not { } minimum ||
+            catalog.Attribute(document, tag, high) is not { } maximum)
+        {
+            return false;
+        }
+        // A binding or resource reference cannot be evaluated from this document alone.
+        static bool Read(FleckDocument.Attribute? value, JsonObject metadata, out long number) =>
+            long.TryParse(value is null ? metadata["defaultValue"]?.ToString() : value.Value,
+                System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out number);
+        return Read(tag.Find(low), minimum, out lower) && Read(tag.Find(high), maximum, out upper);
+    }
+
     internal static JsonArray Diagnostics(LanguageCatalog catalog, FleckDocument document, string? sourceUri = null)
     {
         var diagnostics = new JsonArray();
@@ -958,11 +1041,20 @@ internal static class LanguageFeatures
         {
             // Validate each local attribute even when a dependency/native parser
             // has already reported an earlier error. Keep diagnostics on the attribute.
-            if (!document.Theme && catalog.Element(document, tag) is not null) {
+            if (!document.Theme && catalog.Element(document, tag) is { } element) {
+                var slots = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var attribute in tag.Attributes.Where(a => a.Closed && a.Name != "xmlns" && !a.Name.StartsWith("xmlns:", StringComparison.Ordinal))) {
                     var schema = catalog.Attribute(document, tag, attribute.Name);
                     if (schema is null) {
                         Add(attribute.Start, attribute.Start + attribute.Name.Length, "unknown_attribute", $"Unknown property '{attribute.Name}' on {tag.Name}.");
+                        continue;
+                    }
+                    var slot = PropertySlot(element, attribute.Name, schema);
+                    if (!slots.TryAdd(slot, attribute.Name) && slots[slot] != attribute.Name)
+                    {
+                        Add(attribute.Start, attribute.Start + attribute.Name.Length, "duplicate_property_alias",
+                            catalog.Localize($"{slots[slot]} 与 {attribute.Name} 共用状态，请只设置其中一项。",
+                                $"{slots[slot]} and {attribute.Name} share a value. Set only one."));
                         continue;
                     }
                     if (tag.Name == "DataTrigger" && attribute.Name == "Binding" && Binding(attribute) is not null)
@@ -988,11 +1080,19 @@ internal static class LanguageFeatures
                         continue;
                     }
                     if (schema["autoValue"]?.GetValue<string>() == attribute.Value) { continue; }
-                    // Numeric properties may also advertise symbolic literals (e.g. Switch.Value).
-                    if (schema["type"]?.GetValue<string>() == "integer" && schema["values"] is JsonArray { Count: > 0 } aliases)
+                    // Only allow additional Boolean literals when the SDK advertises them,
+                    // for example null for a three-state CheckBox.
+                    if (schema["type"]?.GetValue<string>() is "integer" or "bool" &&
+                        schema["values"] is JsonArray { Count: > 0 } aliases)
                     {
                         if (aliases.Any(alias => alias?.GetValue<string>() == attribute.Value))
                         {
+                            continue;
+                        }
+                        if (schema["type"]?.GetValue<string>() == "bool")
+                        {
+                            Add(attribute.ValueStart, attribute.End, "invalid_property_value",
+                                $"{tag.Name}.{attribute.Name} requires {string.Join(", ", aliases.Select(v => v!.GetValue<string>()))}.");
                             continue;
                         }
                     }
@@ -1030,6 +1130,21 @@ internal static class LanguageFeatures
                     } else if (schema["type"]?.GetValue<string>() == "bool" && attribute.Value is not ("true" or "false")) {
                         Add(attribute.ValueStart, attribute.End, "invalid_property_value", $"{tag.Name}.{attribute.Name} requires true or false.");
                     }
+                }
+            }
+            if (TryLimits(catalog, document, tag, out long lower, out long upper))
+            {
+                if (lower > upper && (tag.Find("Maximum") ?? tag.Find("Minimum")) is { } invalid)
+                {
+                    Add(invalid.Start, invalid.End, "invalid_range",
+                        catalog.Localize("Minimum 不能大于 Maximum。", "Minimum cannot exceed Maximum."));
+                }
+                else if (tag.Find("Value") is { Closed: true } current &&
+                    long.TryParse(current.Value, System.Globalization.NumberStyles.AllowLeadingSign,
+                        System.Globalization.CultureInfo.InvariantCulture, out long number) && (number < lower || number > upper))
+                {
+                    Add(current.ValueStart, current.End, "value_out_of_range",
+                        catalog.Localize($"Value 应在 {lower} 到 {upper} 之间。", $"Value must be between {lower} and {upper}."));
                 }
             }
             foreach (string axis in new[] { "Width", "Height" }) {
