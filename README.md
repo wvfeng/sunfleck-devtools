@@ -15,9 +15,11 @@ dotnet out/tests/Sunfleck.Tests.dll --components
 
 Visual Studio 通过解决方案打开，VS Code 的打包说明见 [扩展 README](editors/vscode/README.md)。[开发工具回归入口](tests/development/README.md) 中涉及源码和运行时的历史脚本可能还会用到原聚合仓库路径。
 
-推送 `v*` 标签会构建 VS Code 的 Windows x64、Linux x64 和 macOS arm64 扩展，以及 Visual Studio 的 Windows x64 扩展。构建通过后，工作流会把四个 VSIX 上传到同一个 GitHub Release。`vscode-v*` 和 `visualstudio-v*` 标签分别发布对应的扩展。
+只有推送匹配的标签才会自动触发发布工作流。推送 `v*` 标签会构建 VS Code 的 Windows x64、Linux x64 和 macOS arm64 扩展，以及 Visual Studio 的 Windows x64 扩展。构建通过后，工作流会把四个 VSIX 上传到同一个 GitHub Release。`vscode-v*` 和 `visualstudio-v*` 标签分别发布对应的扩展。
 
 补发已有标签时，在 GitHub Actions 从默认分支运行 **Publish editor extensions**，将 `release_tag` 填为已有标签，并将 `editor` 保持为 `auto`。工作流会从该标签的提交构建并上传资产。留空 `release_tag` 时可手动验证构建，生成的 VSIX 可在 Actions 中下载。
+
+补发旧版时可在 `sdk_tag` 中指定对应的 Core 标签。macOS 运行器不可用时，可在手动运行时勾选 `cross_macos`，使用同版本的 Linux x64 和 macOS ARM64 SDK 在 Linux 上验证并打包 macOS 扩展。
 
 DevTools 1.3.2 配套 Core SDK `v1.3.2`。工作流按手动输入 `sdk_tag`、仓库变量 `SUNFLECK_SDK_TAG`、默认 `v1.3.2` 的顺序选取 SDK，解包后先运行 Model 命名空间测试。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
 
