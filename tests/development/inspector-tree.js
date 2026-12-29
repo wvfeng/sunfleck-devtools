@@ -31,6 +31,54 @@ function checkMixedState() {
         assert.equal(rows[1].children[2].textContent, 'false');
         assert.equal(rows[2].children[1].textContent, 'true');
         assert.equal(rows[3].children[1].textContent, '—');
+        const show = node => {
+            deliver({ data: { type: 'properties', node } });
+            return new Map(panel.children.flatMap(child => child.children)
+                .filter(row => row.children.length >= 2)
+                .map(row => [row.children[0].textContent, row.children[1].textContent]));
+        };
+        const current = language === 'en' ? 'Active path' : '当前路径';
+        const first = language === 'en' ? 'Candidate 1' : '候选路径 1';
+        const model = language === 'en' ? 'Current item model' : '当前项模型';
+        const priority = { path: '__internal', priorityPaths: ['Rows/Price', 'FallbackPrice'], activePath: 'FallbackPrice',
+            priorityModels: ['9007199254740993', '9007199254740995'], activeIndex: 1, activeModel: '9007199254740995',
+            attached: true, pending: true, trigger: 2, mode: 2, bindingGroupName: 'Edit' };
+        const slider = show({ type: 'Slider', value: 1.375, bindingGroup: 'Outer',
+            bindingGroupDirty: true, bindingGroupErrors: 'Reversed range', bindings: [priority] });
+        assert.equal(slider.get('BindingGroup.IsDirty'), 'true');
+        assert.equal(slider.get(language === 'en' ? 'Binding group errors' : '绑定组验证错误'), 'Reversed range');
+        assert.equal(slider.get('Value'), '1.375');
+        assert.equal(slider.get('BindingGroup'), 'Outer');
+        assert.equal(slider.get('BindingGroupName'), 'Edit');
+        assert.equal(slider.get('UpdateSourceTrigger'), 'Explicit');
+        assert.equal(slider.get('Mode'), 'TwoWay');
+        assert.equal(slider.get(current), 'FallbackPrice');
+        assert.equal(slider.get(first), 'Rows/Price');
+        assert.equal(slider.get(language === 'en' ? 'Active candidate' : '当前候选项'), '2');
+        assert.equal(slider.get(language === 'en' ? 'Active source model' : '当前源模型'), '9007199254740995');
+        assert.equal(slider.get(language === 'en' ? 'Candidate model 1' : '候选源模型 1'), '9007199254740993');
+        assert.equal(slider.has('__internal'), false);
+        const list = show({ type: 'ListView', isSynchronizedWithCurrentItem: true,
+            currentPosition: 0, currentItemModel: '9007199254740993', bindings: [{ path: 'Rows', attached: true }] });
+        assert.equal(list.get('IsSynchronizedWithCurrentItem'), 'true');
+        assert.equal(list.get('CurrentPosition'), '0');
+        assert.equal(list.get(model), '9007199254740993');
+        assert.equal(list.get('Path'), 'Rows');
+        const after = show({ type: 'ListView', currentPosition: 3, currentItemModel: '0',
+            isCurrentBeforeFirst: false, isCurrentAfterLast: true });
+        assert.equal(after.get('IsCurrentAfterLast'), 'true');
+        assert.equal(after.get('IsCurrentBeforeFirst'), 'false');
+        const empty = show({ type: 'ListView', currentPosition: -1, currentItemModel: '0',
+            isCurrentBeforeFirst: true, isCurrentAfterLast: true,
+            bindings: [{ ...priority, activePath: null, activeIndex: null, activeModel: null, bindingGroupName: '' }] });
+        assert.equal(empty.get('IsCurrentBeforeFirst'), 'true');
+        assert.equal(empty.get('IsCurrentAfterLast'), 'true');
+        assert.equal(empty.get(current), '—');
+        assert.equal(empty.get(language === 'en' ? 'Active source model' : '当前源模型'), '—');
+        assert.equal(empty.get(language === 'en' ? 'Active candidate' : '当前候选项'), '—');
+        assert.equal(empty.get(model), '—');
+        assert.equal(empty.get('CurrentPosition'), '-1');
+        assert.equal(empty.get('BindingGroupName'), language === 'en' ? 'Unnamed' : '未命名');
     }
 }
 

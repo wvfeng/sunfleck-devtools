@@ -113,10 +113,19 @@ internal sealed partial class LanguageCatalog
                 }
                 return new JsonObject { ["name"] = name };
             }
+            if (name == "Binding" && container.Name == "MultiBinding" && itemObjects["Binding"] is JsonObject input)
+            {
+                // MultiBinding accepts a model path only. The other options
+                // belong to children of PriorityBinding.
+                var attributes = input["attributes"]!.AsArray().Where(a => a?["name"]?.ToString() == "Path")
+                    .Select(a => a!.DeepClone()).ToArray();
+                return new JsonObject { ["name"] = name, ["attributes"] = new JsonArray(attributes) };
+            }
             if (name == "StyleCase" && container.Name.EndsWith(".ItemContainerStyleSelector", StringComparison.Ordinal) ||
                 name == "UniformGrid" && container.Name == "ListView.ItemsPanel" ||
-                name == "Binding" && container.Name == "MultiBinding" ||
-                name == "MultiBinding" && container.Name.Contains('.'))
+                name == "Binding" && container.Name == "PriorityBinding" ||
+                name is "MultiBinding" or "PriorityBinding" && container.Name.Contains('.') ||
+                name == "BindingGroup" && container.Name.EndsWith(".BindingGroup", StringComparison.Ordinal))
             {
                 return itemObjects[name]?.AsObject();
             }
@@ -304,16 +313,20 @@ internal sealed partial class LanguageCatalog
             return elements.Keys.Append("DataGridCellsPresenter");
         }
 
-        if (parent.Name == "MultiBinding")
+        if (parent.Name is "MultiBinding" or "PriorityBinding")
         {
             return ["Binding"];
+        }
+        if (parent.Name.EndsWith(".BindingGroup", StringComparison.Ordinal))
+        {
+            return ["BindingGroup"];
         }
 
         if (parent.Parent is { } owner && parent.Name.StartsWith(owner.Name + ".",StringComparison.Ordinal) &&
             Attribute(document,owner,parent.Name[(owner.Name.Length+1)..])?["binding"]?.GetValue<bool>() == true &&
             DrawingChildren(parent.Name).Length == 0 && !IsTransformContainer(parent))
         {
-            return ["MultiBinding"];
+            return Schema["itemObjects"]?["PriorityBinding"] is null ? ["MultiBinding"] : ["MultiBinding", "PriorityBinding"];
         }
 
         if (parent.Name.EndsWith(".ItemContainerStyleSelector", StringComparison.Ordinal))
@@ -411,6 +424,12 @@ internal sealed partial class LanguageCatalog
             result = result.Append("ItemsPresenter");
         }
         result = result.Concat(PropertyElements(parent.Name));
+        if (Schema["itemObjects"]?["PriorityBinding"] is not null && elements.ContainsKey(parent.Name))
+        {
+            result = result.Concat(Element(document, parent)?["attributes"]?.AsArray().OfType<JsonObject>()
+                .Where(a => a["binding"]?.GetValue<bool>() == true && parent.Find(a["name"]!.ToString()) is null)
+                .Select(a => parent.Name + "." + a["name"]!.ToString()) ?? []);
+        }
 
         if (children.Length > 0 && !document.Theme) { result = result.Concat(ComponentNames(parent)); }
         if (!document.Theme && Attribute(document, parent, "RenderTransform") is not null)
@@ -466,6 +485,8 @@ internal sealed partial class LanguageCatalog
     internal void Reload()
     {
         models.Clear();
+        ScalarRows.Clear();
+        MergedContracts.Clear();
         ambiguous.Clear();
         Errors.Clear();
         foreach (string file in modelFiles)
@@ -529,12 +550,17 @@ internal sealed partial class LanguageCatalog
         {
             throw new InvalidDataException("Each model requires a name and a properties array.");
         }
+        static bool ValidKind(string? kind) => kind is "string" or "bool" or "integer" or "number" or "command" or "model" or
+            "color" or "thickness" or "cornerRadius" or "point" or "size" or "matrix" or "length" or "enum";
         var paths = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in properties)
         {
             if (property is not JsonObject || property["path"] is not JsonValue path || !path.TryGetValue<string>(out var text) || string.IsNullOrEmpty(text) || !paths.Add(text) ||
-                property["type"]?.GetValue<string>() is not ("string" or "bool" or "integer" or "number" or "command" or "model" or
-                    "color" or "thickness" or "cornerRadius" or "point" or "size" or "matrix" or "length" or "enum") ||
+                !ValidKind(property["type"]?.GetValue<string>()) ||
+                property["clrType"] is { } clr && (clr is not JsonValue clrValue ||
+                    !clrValue.TryGetValue<string>(out var clrType) || string.IsNullOrWhiteSpace(clrType)) ||
+                property["itemValueType"] is { } scalar && (property["type"]?.ToString() != "model" ||
+                    scalar is not JsonValue value || !value.TryGetValue<string>(out var valueKind) || !ValidKind(valueKind)) ||
                 property["itemModel"] is { } item && (property["type"]?.ToString() != "model" ||
                     item is not JsonValue declared || !declared.TryGetValue<string>(out var itemType) || string.IsNullOrWhiteSpace(itemType)) ||
                 property["writable"] is not JsonValue writable || !writable.TryGetValue<bool>(out _))
@@ -565,6 +591,22 @@ internal sealed partial class LanguageCatalog
         Reload();
     }
 
+    // A live model may expose resolved siblings while another child is null.
+    // Prefer an exact export, otherwise inspect the declared model in Roslyn.
+    internal static bool HasModelPrefix(JsonObject model, string path)
+    {
+        var dot = BindingPath.NextSeparator(path, 0);
+        if (dot <= 0)
+        {
+            return false;
+        }
+        var properties = model["properties"]!.AsArray();
+        var name = path[..dot];
+        return properties.Any(p => p?["path"]?.ToString() == name &&
+            (p["type"]?.ToString() == "model" || p["traversable"]?.GetValue<bool>() == true)) &&
+            !properties.Any(p => p?["path"]?.ToString() == path);
+    }
+
     internal (JsonObject? Data, string? Uncertainty) BindingModel(FleckDocument document, FleckDocument.Tag tag, string attribute)
     {
         var scope = BindingScope(document, tag, attribute);
@@ -577,7 +619,7 @@ internal sealed partial class LanguageCatalog
         if (prefix != "")
         {
             var root = Model(name);
-            if (prefix is not null && root.Data?["sourceOnly"] is not null &&
+            if (prefix is not null && root.Data is not null && (root.Data["sourceOnly"] is not null || HasModelPrefix(root.Data, prefix)) &&
                 IndexFor(name)?.ContextModel(prefix) is { } context)
             {
                 return (context, root.Uncertainty);
@@ -609,9 +651,13 @@ internal sealed partial class LanguageCatalog
     }
     internal (JsonObject? Data, string? Uncertainty) Model(string? name)
     {
+        if (name is not null && ScalarRows.TryGetValue(name, out var row))
+        {
+            return (row, null);
+        }
         if (name is not null && runtimeModels?.TryGetValue(name, out var runtime) == true)
         {
-            return runtime is not null ? (runtime, null) :
+            return runtime is not null ? (MergeContracts(name, runtime), null) :
                 (null, Localize("当前源文件关联的运行时模型元数据存在冲突。", "Conflicting runtime model metadata for this source file."));
         }
         if (name is not null && Index?.Project.Language == "csharp" && !name.Contains('.') && !models.ContainsKey(name))
@@ -640,6 +686,36 @@ internal sealed partial class LanguageCatalog
         {
             return (null, Localize("存在同名模型元数据，请在 modelFiles 中选择当前项目的模型。", "Multiple metadata files export this model. Select the current project's metadata in modelFiles."));
         }
-        return (model.Data, model.Stale ? Localize("模型元数据可能已过期，请重新构建。", "Model metadata may be stale. Rebuild the project.") : null);
+        return (MergeContracts(name, model.Data), model.Stale ? Localize("模型元数据可能已过期，请重新构建。", "Model metadata may be stale. Rebuild the project.") : null);
+    }
+
+    // A native snapshot is authoritative for the paths currently exported,
+    // their ABI kinds and writability. Supply missing CLR facts without
+    // mutating the snapshot shared by other documents.
+    internal Dictionary<(JsonObject Model, ProjectSymbolIndex? Index), JsonObject> MergedContracts { get; } = [];
+    private JsonObject MergeContracts(string name, JsonObject model)
+    {
+        var project = IndexFor(name);
+        var configured = models.TryGetValue(name, out var file) && !file.Stale &&
+            !ambiguous.Contains(name) && !ReferenceEquals(file.Data, model) ? file.Data : null;
+        if (project?.Provider is not RoslynSymbols && configured is null) { return model; }
+        if (MergedContracts.TryGetValue((model, project), out var cached)) { return cached; }
+        JsonObject? result = null;
+        var fields = model["properties"]!.AsArray();
+        for (int i = 0; i < fields.Count; i++)
+        {
+            var property = fields[i]!;
+            var path = property["path"]!.ToString();
+            var fallback = configured?["properties"]?.AsArray().FirstOrDefault(p => p?["path"]?.ToString() == path);
+            var source = project is not null && project.TryProperty(path, out var symbol) && symbol is not null
+                ? BindingResolver.ProjectProperty(symbol) : null;
+            foreach (var field in new[] { "clrType", "itemModel", "itemValueType", "traversable", "fixedSelection", "itemContracts" })
+            {
+                if (property[field] is not null || (fallback?[field] ?? source?[field]) is not { } value) { continue; }
+                result ??= model.DeepClone().AsObject();
+                result["properties"]![i]![field] = value.DeepClone();
+            }
+        }
+        return MergedContracts[(model, project)] = result ?? model;
     }
 }

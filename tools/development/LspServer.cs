@@ -373,6 +373,11 @@ internal sealed partial class LspServer(Stream input, Stream output)
             return LanguageFeatures.Format(document, parameters?["options"]);
         }
         int offset = document.Offset(parameters!["position"]!);
+        if (document.Text.Contains("BindingGroup", StringComparison.Ordinal) &&
+            document.Groups.Query(method, offset, uri, current.Version, parameters) is { } group)
+        {
+            return group;
+        }
         var activeCatalog = PrepareCatalog(uri, document);
         var inherited = activeCatalog.InheritedBinding;
         int revision = componentRevision;
@@ -400,9 +405,10 @@ internal sealed partial class LspServer(Stream input, Stream output)
             CheckCurrent();
             activeCatalog = PrepareCatalog(uri, document);
             activeCatalog.Index = index;
-            string path = point.Type is null ? inherited?.Prefix + point.Path : point.Path;
+            string path = point.Type is null ? BindingPath.Combine(inherited?.Prefix, point.Path) : point.Path;
             var exported = activeCatalog.Model(point.Type ?? activeCatalog.ModelName(document)).Data;
-            if (exported?["sourceOnly"] is not null)
+            if (exported?["sourceOnly"] is not null ||
+                exported is not null && index.Provider is RoslynSymbols && LanguageCatalog.HasModelPrefix(exported, path))
             {
                 exported = null;
             }
@@ -412,13 +418,16 @@ internal sealed partial class LspServer(Stream input, Stream output)
             {
                 return LanguageFeatures.Locations([explicitSource!]);
             }
-            if (method == "textDocument/completion" && exported is null && index.Types.Length == 1 &&
-                path.LastIndexOf('.') is > 0 and var dot)
+            if (method == "textDocument/completion" && (exported is null || index.Provider is RoslynSymbols) && index.Types.Length == 1 &&
+                BindingPath.LastSeparator(path) is >= 0 and var dot)
             {
-                var members = await index.Children(path[..dot], linked.Token);
+                var members = await index.Children(path[..(path[dot] == '/' ? dot + 1 : dot)], linked.Token);
                 CheckCurrent();
                 activeCatalog.LoadComponents(uri);
-                return LanguageFeatures.NestedItems(activeCatalog, document, offset, members);
+                if (members.Length > 0 || exported is null)
+                {
+                    return LanguageFeatures.NestedItems(activeCatalog, document, offset, members);
+                }
             }
             if (method != "textDocument/completion")
             {
@@ -430,7 +439,7 @@ internal sealed partial class LspServer(Stream input, Stream output)
                 CheckCurrent();
                 if (symbols.Length > 0 && method == "textDocument/definition")
                 {
-                    return LanguageFeatures.Locations(symbols.Select(s => s.Source.Json()));
+                    return LanguageFeatures.Locations(symbols.Where(s => !s.SyntheticLocation).Select(s => s.Source.Json()));
                 }
                 if (symbols.Length > 0 && (point.Model || exported is null || !exported["properties"]!.AsArray().Any(p => p?["path"]?.ToString() == path)))
                 {
@@ -472,7 +481,10 @@ internal sealed partial class LspServer(Stream input, Stream output)
         var result = new JsonArray();
         var model = target.Type ?? active.ModelName(document);
         if (model is null) { return result; }
-        var path = target.Type is null ? active.InheritedBinding?.Prefix + target.Path : target.Path;
+        var path = target.Type is null ? BindingPath.Combine(active.InheritedBinding?.Prefix, target.Path) : target.Path;
+        var index = active.IndexFor(model);
+        var declaration = !target.Model && index is not null && index.TryProperty(path, out var member) &&
+            member is { SyntheticLocation: false } ? member : null;
         var open = documents.Select(pair => (pair.Key, pair.Value.Document));
         var root = projectRoot ?? active.ProjectDirectory;
         var files = projectFiles ?? active.ProjectFiles;
@@ -507,11 +519,27 @@ internal sealed partial class LspServer(Stream input, Stream output)
                         }
                         foreach (var part in parts.Where(p => p.Name == "Path"))
                         {
-                            var full = prefix + part.Value;
-                            if (path.Length > prefix.Length && (full == path || full.StartsWith(path + ".", StringComparison.Ordinal)))
+                            // Alias properties and different array/dictionary indices
+                            // can refer to the same declaration.
+                            if (declaration is not null)
                             {
-                                int start = Math.Max(prefix.Length, path.LastIndexOf('.') + 1);
-                                Add(part.Start + start - prefix.Length, path.Length - start);
+                                foreach (var segment in BindingPath.Parse(part.Value))
+                                {
+                                    if (segment.Name == declaration.Name &&
+                                        index!.TryProperty(BindingPath.Combine(prefix, part.Value[..segment.End]), out var candidate) &&
+                                        candidate is { SyntheticLocation: false } && SymbolSource.Same(declaration.Source, candidate.Source))
+                                    {
+                                        Add(part.Start + segment.Start, segment.Name.Length);
+                                    }
+                                }
+                                continue;
+                            }
+                            var full = BindingPath.Combine(prefix, part.Value);
+                            if (path.Length > prefix.Length && (full == path || full.StartsWith(path + ".", StringComparison.Ordinal) ||
+                                full.StartsWith(path + "[", StringComparison.Ordinal) || full.StartsWith(path + "/", StringComparison.Ordinal)))
+                            {
+                                int start = Math.Max(prefix.Length, BindingPath.LastSeparator(path) + 1);
+                                Add(part.Start + start - (full.Length - part.Value.Length), path.Length - start);
                             }
                         }
                     }
@@ -538,6 +566,8 @@ internal sealed partial class LspServer(Stream input, Stream output)
         active.InheritedBinding = null;
         active.Index = null;
         active.ScopedIndexes.Clear();
+        active.ScalarRows.Clear();
+        active.MergedContracts.Clear();
         active.ResourceModels.Clear();
         void IndexModel(string source, FleckDocument parent, string name)
         {
@@ -632,7 +662,7 @@ internal sealed partial class LspServer(Stream input, Stream output)
     {
         var source = scopedName is null ? active.InheritedBinding?.Uri ?? uri : uri;
         string? name = scopedName ?? active.InheritedBinding?.Model ?? IndexName(uri, document);
-        if (string.IsNullOrEmpty(name))
+        if (string.IsNullOrEmpty(name) || active.ScalarRows.ContainsKey(name))
         {
             return null;
         }

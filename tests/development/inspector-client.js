@@ -155,10 +155,12 @@ async function run() {
             debugProtocol: { version: 1, methods: ['snapshot', 'select', 'pick', 'cancelPick', 'highlight'] },
             windows: [{ id: 0, title: 'Main', width: 320, height: 200 }, { id: 1, title: 'Floating' }],
             nodes: [
-                { id: '9007199254740993', parent: '2', page: '3', window: 0, type: 'TextBlock', source: location, bindings: [{ model: '7' }] },
+                { id: '9007199254740993', parent: '2', page: '3', window: 0, type: 'TextBlock', source: location,
+                    currentItemModel: '9007199254740995', currentPosition: 0, bindings: [{ model: '7' }] },
                 { id: '2', parent: '9007199254740993', page: '3', window: 1, type: 'TextBlock', source: location }],
             models: [{ id: '7', properties: [{ path: 'Name', type: 'string', writable: true,
-                source: { uri: Uri.file(path.join(directory, 'model.cs')).toString(), line: 7, column: 4 } }] }]
+                source: { uri: Uri.file(path.join(directory, 'model.cs')).toString(), line: 7, column: 4 } }] },
+                { id: '9007199254740995', properties: [{ path: 'CurrentItemLabel', type: 'string', writable: false }] }]
         };
         frame = snapshot; available = true;
         registerInspector(context, request);
@@ -197,6 +199,7 @@ async function run() {
         await until(() => view.provider.getChildren(children[0]), items => items.length === 0);
         await commands.get('sunfleck.inspectObject')('9007199254740993', false);
         assert.ok(output.some(text => text.includes('Name')), 'Adapter did not show the associated model metadata');
+        assert.ok(output.some(text => text.includes('CurrentItemLabel')), 'Adapter did not show the current item model');
         assert.equal(await commands.get('sunfleck.locateRuntimeObject')('2'), '2', 'Adapter did not use shared source matching');
         await commands.get('sunfleck.pickObject')();
         assert.equal(picked.request, 'pick');

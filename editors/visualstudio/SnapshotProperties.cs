@@ -117,20 +117,80 @@ internal sealed class SnapshotProperties : DockPanel
         }
         foreach (var entry in data.Properties())
         {
-            if (entry.Name is not ("properties" or "bounds" or "clip"))
+            if (entry.Name is not ("properties" or "bounds" or "clip" or "bindings"))
             {
-                rows.Add(new Row(entry.Name, entry.Value));
+                var value = entry.Name == "bindingGroup" && (string?)entry.Value == ""
+                    ? new JValue(english ? "Unnamed" : "未命名") : entry.Value;
+                rows.Add(new Row(entry.Name, value));
             }
         }
-        if (data["bindings"] is JArray bindings && models is not null)
+        var shown = new HashSet<string>(StringComparer.Ordinal);
+        void ShowModel(JToken? id)
         {
-            var shown = new HashSet<string>(StringComparer.Ordinal);
+            if ((string?)id is string model && model != "0" && shown.Add(model) && models?[model] is JToken metadata)
+            {
+                rows.Add(new Row($"Model {model}", metadata));
+            }
+        }
+        ShowModel(data["currentItemModel"]);
+        if (data["bindings"] is JArray bindings)
+        {
             foreach (var binding in bindings)
             {
-                if ((string?)binding["model"] is string model && shown.Add(model) && models[model] is JToken metadata)
+                var status = (bool?)binding["attached"] == true ? (english ? "Attached" : "已连接") : (english ? "Detached" : "未连接");
+                if (binding["priorityPaths"] is JArray candidates)
                 {
-                    rows.Add(new Row($"Model {model}", metadata));
+                    rows.Add(new Row("PriorityBinding", new JValue(status)));
+                    rows.Add(new Row(english ? "  Active path" : "  当前路径", binding["activePath"]));
+                    if (binding["activeIndex"] is { } index)
+                    {
+                        var position = (int?)index;
+                        rows.Add(new Row(english ? "  Active candidate" : "  当前候选项",
+                            position is int active ? new JValue(active + 1) : null));
+                    }
+                    if (binding["activeModel"] is { } activeModel)
+                    {
+                        rows.Add(new Row(english ? "  Active source model" : "  当前源模型", activeModel));
+                    }
+                    for (int i = 0; i < candidates.Count; ++i)
+                    {
+                        rows.Add(new Row((english ? "  Candidate " : "  候选路径 ") + (i + 1), candidates[i]));
+                        if (binding["priorityModels"] is JArray sources && i < sources.Count)
+                        {
+                            rows.Add(new Row((english ? "  Candidate model " : "  候选源模型 ") + (i + 1), sources[i]));
+                            ShowModel(sources[i]);
+                        }
+                    }
                 }
+                else
+                {
+                    rows.Add(new Row("Binding", new JValue(status)));
+                    rows.Add(new Row("  Path", binding["path"]));
+                }
+                if ((string?)binding["bindingGroupName"] is string group)
+                {
+                    rows.Add(new Row("  BindingGroupName", new JValue(group.Length > 0 ? group : english ? "Unnamed" : "未命名")));
+                }
+                if (binding["mode"] is { } mode)
+                {
+                    rows.Add(new Row("  Mode", new JValue(mode.ToString() switch
+                    {
+                        "0" => "OneWay", "1" => "OneTime", "2" => "TwoWay", "3" => "Default", var value => value
+                    })));
+                }
+                if (binding["trigger"] is { } trigger)
+                {
+                    rows.Add(new Row("  UpdateSourceTrigger", new JValue(trigger.ToString() switch
+                    {
+                        "0" => "PropertyChanged", "1" => "LostFocus", "2" => "Explicit", var value => value
+                    })));
+                }
+                foreach (var field in new[] { "model", "property", "usesDataContext", "pending" })
+                {
+                    if (field == "model" && binding["activeModel"] is not null) { continue; }
+                    if (binding[field] is { } value) { rows.Add(new Row("  " + field, value)); }
+                }
+                ShowModel(binding["model"]);
             }
         }
         values.ItemsSource = rows;

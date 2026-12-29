@@ -28,7 +28,8 @@ module.exports = async function run(root, send, request) {
         'partial void OnTitleChanged(string value) {} public int Total => 42; ' +
         '[RelayCommand] private async System.Threading.Tasks.Task OnSaveAsync() { await System.Threading.Tasks.Task.Yield(); } ' +
         'public string Label(string Shadow) => nameof(Title) + Title + _title; ' +
-        'public Details Editor {get;} = new(); public Details Alias => Editor; public Other Different {get;} = new(); } ' +
+        'public Details Editor {get;} = new(); public Details Alias => Editor; public Other Different {get;} = new(); ' +
+        'public Details[] Rows {get;} = []; public System.Collections.Generic.Dictionary<string,Details> Lookup {get;} = new(); } ' +
         'public partial class Details : ObservableObject { [ObservableProperty] private string _caption = ""; public int Id => 1; } ' +
         'public class Other { public string Caption => ""; }';
     write('Model/Page.cs', cs);
@@ -42,17 +43,31 @@ module.exports = async function run(root, send, request) {
     }
     const nestedPage = '<Window xmlns="urn:sunfleck:v1" Model="Demo.Page"><StackPanel>' +
         '<TextBlock Text="{Binding Editor.Caption}"/><TextBlock Text="{Binding Alias.Caption}"/>' +
+        '<TextBlock Text="{Binding Rows[0].Caption}"/><TextBlock Text="{Binding Lookup[Caption.name].Caption}"/>' +
+        '<TextBlock Text="{Binding Rows/Caption}"/><TextBlock Text="{Binding Rows.CurrentItem.Caption}"/>' +
+        '<TextBlock DataContext="{Binding Rows}" Text="{Binding /Caption}"/>' +
+        '<TextBlock><TextBlock.Text><PriorityBinding><Binding Path="Rows/Caption"/>' +
+        '<Binding Path="Different.Caption"/></PriorityBinding></TextBlock.Text></TextBlock>' +
+        '<TextBlock><TextBlock.Text><MultiBinding Converter="Label"><Binding Path="Editor.Caption"/>' +
+        '<Binding Path="Different.Caption"/></MultiBinding></TextBlock.Text></TextBlock>' +
         '<TextBlock Text="{Binding Different.Caption}"/><StackPanel DataContext="{Binding Editor}">' +
         '<TextBlock Text="{Binding Caption}"/></StackPanel></StackPanel></Window>';
     write('Sibling/Details.fleck', '<Window Model="Demo.Details"><TextBlock Text="{Binding Caption}"/></Window>');
     const nested = open('Client/Nested.fleck',nestedPage);
     const preview = await nested('Caption','LabelText');
-    assert.deepEqual(changes(preview,'Client/Nested.fleck'),Array(3).fill('LabelText'));
+    assert.deepEqual(changes(preview,'Client/Nested.fleck'),Array(10).fill('LabelText'));
     assert.deepEqual(changes(preview,'Sibling/Details.fleck'),['LabelText']);
     assert.deepEqual(changes(preview,'Model/Page.cs'),['_labelText']);
     const pageEdits = preview.documentChanges.find(e => e.textDocument.uri === uri('Client/Nested.fleck'));
     assert.deepEqual(pageEdits.edits.map(e => e.range.start.character), [
-        nestedPage.indexOf('Editor.Caption') + 7, nestedPage.indexOf('Alias.Caption') + 6, nestedPage.lastIndexOf('Caption')
+        nestedPage.indexOf('Editor.Caption') + 7, nestedPage.indexOf('Alias.Caption') + 6,
+        nestedPage.indexOf('Rows[0].Caption') + 'Rows[0].'.length,
+        nestedPage.indexOf('Lookup[Caption.name].Caption') + 'Lookup[Caption.name].'.length,
+        nestedPage.indexOf('Rows/Caption') + 'Rows/'.length,
+        nestedPage.indexOf('Rows.CurrentItem.Caption') + 'Rows.CurrentItem.'.length,
+        nestedPage.indexOf('Binding /Caption') + 'Binding /'.length,
+        nestedPage.lastIndexOf('Rows/Caption') + 'Rows/'.length,
+        nestedPage.lastIndexOf('Editor.Caption') + 7, nestedPage.lastIndexOf('Caption')
     ]);
     await assert.rejects(nested('Caption','Id'), /conflict/);
     console.log('Nested Toolkit aliases, DataContext, different receivers and direct sibling binding passed');
@@ -82,9 +97,9 @@ module.exports = async function run(root, send, request) {
 
     const folder = path.join(root,'Native');
     write('Native/fleck.project.json','{"language":"cpp","compileCommands":"compile_commands.json"}');
-    write('Native/Page.h','namespace sunfleck { struct Node {}; struct CancellationToken {}; }\n' +
+    write('Native/Page.h','namespace sunfleck { struct Node {}; struct CancellationToken {}; template<class T> struct CollectionView {}; }\n' +
         'namespace Demo { struct Details { int score; void Send(sunfleck::Node); void Send(sunfleck::CancellationToken); }; ' +
-        'struct Page { int count, other; void Run(); void Run(int); Details form; void Maybe(); void Maybe() const; }; struct Else { int count; }; }');
+        'struct Page { int count, other; void Run(); void Run(int); Details form; sunfleck::CollectionView<Details> rows; void Maybe(); void Maybe() const; }; struct Else { int count; }; }');
     write('Native/Page.cpp','#include "Page.h"\nvoid Demo::Page::Run() { ++count; } void Demo::Page::Run(int) {}\n' +
         'void Demo::Details::Send(sunfleck::Node) {}\nvoid Demo::Details::Send(sunfleck::CancellationToken) {}');
     write('Native/Use.cpp','#include "Page.h"\nint read(Demo::Page& p, Demo::Else e) { /*中文*/ p.Run(); p.Run(7); p.form.Send(sunfleck::Node{}); p.form.Send(sunfleck::CancellationToken{}); return p.form.score + p.count + e.count; }');
@@ -106,6 +121,7 @@ module.exports = async function run(root, send, request) {
     for (const file of ['Page.h','Page.cpp','Use.cpp']) { assert.deepEqual(changes(run,'Native/' + file), ['Start']); }
     const commands = '<Window xmlns="urn:sunfleck:v1" xmlns:m="cpp-namespace:Demo" Model="m:Page"><StackPanel>' +
         '<Button Command="{Binding form.Send}"/><Button CommandMode="Async" Command="{Binding form.Send}"/>' +
+        '<TextBlock Text="{Binding rows/score}"/><TextBlock Text="{Binding rows.CurrentItem.score}"/>' +
         '<TextBlock Text="{Binding form.score}"/><Button Command="{Binding Maybe}"/></StackPanel></Window>';
     const nestedCpp = open('Native/More.fleck',commands);
     const sync = await nestedCpp('Send','Submit');
@@ -117,7 +133,9 @@ module.exports = async function run(root, send, request) {
         assert.equal(site('More.fleck').character,index);
         assert.equal(site('Page.cpp').line,line);
     }
-    assert.equal((await nestedCpp('score','points')).documentChanges.length,3);
+    const points = await nestedCpp('score','points');
+    assert.equal(points.documentChanges.length,3);
+    assert.deepEqual(changes(points,'Native/More.fleck'),['points','points','points']);
     assert.equal(await nestedCpp('Maybe','TryIt'),null);
     console.log('Nested C++ field, zero-argument fallback, mode-specific overloads and ambiguous overload refusal passed');
     assert.equal(await native('count','other'),null);

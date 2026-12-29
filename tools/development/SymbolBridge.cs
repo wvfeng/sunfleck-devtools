@@ -71,7 +71,13 @@ internal sealed record SymbolSource(string Uri, int Line, int Column)
 internal sealed record LanguageSymbol(string Name, string Owner, string Kind, SymbolSource Source,
     string? Type = null, string? Signature = null, string? Access = null, bool? Writable = null,
     string[]? CommandModes = null, string? ValueType = null, bool? Readable = null, bool? Implementation = null,
-    SymbolSource? Declaration = null, string? ItemModel = null);
+    SymbolSource? Declaration = null, string? ItemModel = null, string? ItemValueType = null, string? ClrType = null)
+{
+    // Keep the constructed type (including generic arguments) on the Roslyn
+    // side. Two paths may use the same declaration with different arguments.
+    internal Microsoft.CodeAnalysis.ITypeSymbol? ClrSymbol { get; init; }
+    internal bool SyntheticLocation { get; init; }
+}
 
 internal sealed record SymbolQuery(string Kind, string Name, SymbolSource? Source = null, string? Owner = null);
 internal sealed record SymbolResult(LanguageSymbol[] Symbols, bool Complete = false, string? Reason = null, string? Origin = null)

@@ -174,6 +174,16 @@ internal static class PropertyBindingTests
         RelativeSources();
         BindingObjects();
         BindingTests.ObservableRowTests.Run();
+        BindingTests.ScalarCollectionTests.Run();
+        BindingTests.ScalarSelectionTests.Run();
+        BindingTests.NullablePathTests.Run();
+        BindingTests.CollectionParityTests.Run();
+        BindingTests.BindingParityTests.Run();
+        BindingTests.FractionalSliderTests.Run();
+        BindingTests.CurrencyTests.Run();
+        BindingTests.PriorityBindingTests.Run();
+        BindingTests.BindingGroupTests.Run();
+        BindingTests.ClrBindingTests.Run();
         using (var app = new App(Renderer.Software, headless: true))
         {
             var model = new Model();

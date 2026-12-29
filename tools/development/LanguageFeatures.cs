@@ -30,10 +30,12 @@ internal static class LanguageFeatures
         }
         var result = new List<Part>();
         int start = 8;
+        int bracketDepth = 0;
         char quote = '\0';
         for (int i = start; i <= value.Length; i++)
         {
             char ch = i < value.Length ? value[i] : ',';
+            if (ch == '\\' && i + 1 < value.Length) { ++i; continue; }
             if (quote != '\0')
             {
                 if (ch == quote)
@@ -47,19 +49,29 @@ internal static class LanguageFeatures
                 quote = ch;
                 continue;
             }
+            if (ch == '[') { bracketDepth++; }
+            if (ch == ']' && bracketDepth > 0) { bracketDepth--; }
+            if (bracketDepth > 0 && i < value.Length) { continue; }
             if (ch is not (',' or '}'))
             {
                 continue;
             }
             string item = value[start..i];
             int equal = item.IndexOf('=');
+            if (equal > 0 && item.AsSpan(0, equal).Contains('[')) { equal = -1; }
             string name = equal < 0 ? (result.Count == 0 ? "Path" : "") : item[..equal].Trim();
             int offset = start + (equal < 0 ? 0 : equal + 1);
             while (offset < i && char.IsWhiteSpace(value[offset]))
             {
                 offset++;
             }
-            result.Add(new Part(name, value[offset..i].TrimEnd(), attribute.ValueStart + offset));
+            var argument = value[offset..i].TrimEnd();
+            if (argument.Length > 1 && argument[0] is '\'' or '"' && argument[^1] == argument[0])
+            {
+                argument = argument[1..^1];
+                ++offset;
+            }
+            result.Add(new Part(name, argument, attribute.ValueStart + offset));
             start = i + 1;
             if (ch == '}')
             {
@@ -117,25 +129,54 @@ internal static class LanguageFeatures
             ["textEdit"] = new JsonObject { ["range"] = document.Range(start, end), ["newText"] = insert ?? label }
         };
 
+    // Only the leaf has to match the target type and be writable in TwoWay mode.
+    private static bool CanTraverse(JsonNode property) =>
+        property["traversable"]?.GetValue<bool>() ?? (property["type"]?.ToString() == "model");
+
+    private readonly record struct BindingTarget(FleckDocument.Tag Host, string Name, bool TwoWay, bool Converted);
+    private static readonly string[] BindingModes = ["Default", "OneWay", "OneTime", "TwoWay"];
+    private static readonly string[] BindingTriggers = ["PropertyChanged", "LostFocus", "Explicit"];
+
+    // A PriorityBinding child writes to its enclosing property. MultiBinding
+    // inputs are read by a converter, so they retain their own Path contract.
+    private static BindingTarget Target(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag tag, string name, List<Part> parts)
+    {
+        var mode = Option(parts, "Mode", "Default");
+        var converted = parts.Any(p => p.Name == "Converter");
+        if (tag.Name == "Binding" && tag.Parent is { Name: "PriorityBinding", Parent: { Parent: { } host } property } &&
+            property.Name.StartsWith(host.Name + ".", StringComparison.Ordinal))
+        {
+            mode = tag.Find("Mode")?.Value ?? mode;
+            converted = tag.Find("Converter") is not null;
+            name = property.Name[(host.Name.Length + 1)..];
+            tag = host;
+        }
+        bool twoWay = mode == "TwoWay" || mode == "Default" && !converted &&
+            catalog.Attribute(document, tag, name)?["defaultMode"]?.ToString() == "TwoWay";
+        return new BindingTarget(tag, name, twoWay, converted);
+    }
+
     internal static JsonArray NestedItems(LanguageCatalog catalog, FleckDocument document, int offset, IEnumerable<LanguageSymbol> members)
     {
         var items = new JsonArray();
-        if (BoundProperty(catalog, document, offset) is not { } binding || binding.Attribute.Name == "Command")
+        if (BoundProperty(catalog, document, offset) is not { } binding)
         {
             return items;
         }
         int index = offset - binding.Path.Start;
         string prefix = binding.Path.Value[..index];
-        int start = prefix.LastIndexOf('.') + 1;
-        int end = binding.Path.Value.IndexOf('.', index);
-        string mode = Option(Binding(binding.Attribute, binding.Tag)!, "Mode", "Default");
-        bool twoWay = mode == "TwoWay" || mode == "Default" &&
-            catalog.Attribute(document, binding.Tag, binding.Attribute.Name)?["defaultMode"]?.GetValue<string>() == "TwoWay";
+        int start = BindingPath.LastSeparator(prefix) + 1;
+        int end = BindingPath.NextSeparator(binding.Path.Value, index);
+        bool intermediate = end >= 0 && catalog.Index?.Provider is RoslynSymbols;
+        var parts = Binding(binding.Attribute, binding.Tag)!;
+        var target = Target(catalog, document, binding.Tag, binding.Attribute.Name, parts);
         foreach (var property in BindingResolver.ProjectModel("", members)["properties"]!.AsArray().OfType<JsonObject>())
         {
             string name = property["path"]!.ToString();
             if (name.StartsWith(prefix[start..], StringComparison.OrdinalIgnoreCase) &&
-                Compatible(catalog, document, binding.Tag, binding.Attribute, property, twoWay))
+                (intermediate ? CanTraverse(property) :
+                    index == binding.Path.Value.Length && catalog.Index?.Provider is RoslynSymbols && CanTraverse(property) ||
+                    Compatible(catalog, document, target, property, out _)))
             {
                 items.Add(Item(document, name, binding.Path.Start + start, binding.Path.Start + (end < 0 ? binding.Path.Value.Length : end),
                     detail: property["signature"]?.ToString()));
@@ -282,7 +323,7 @@ internal static class LanguageFeatures
                 }
                 if (part.Name == "Path")
                 {
-                    var full = Binding(attribute) ?? parts;
+                    var full = Binding(attribute, tag) ?? parts;
                     if (full.Any(p => p.Name is "RelativeSource" or "ElementName"))
                     {
                         foreach (var property in ElementSource(catalog, document, tag, full)?["attributes"]?.AsArray() ?? []) {
@@ -292,17 +333,21 @@ internal static class LanguageFeatures
                         return items;
                     }
                     var (model, uncertainty) = catalog.BindingModel(document, tag, attribute.Name);
-                    var target = catalog.Attribute(document, tag, attribute.Name);
-                    bool twoWay = Option(parts, "Mode", "Default") is "TwoWay" || Option(parts, "Mode", "Default") == "Default" && target?["defaultMode"]?.GetValue<string>() == "TwoWay";
+                    var target = Target(catalog, document, tag, attribute.Name, full);
+                    string path = Option(full, "Path", part.Value);
+                    int dot = catalog.Index?.Provider is RoslynSymbols && path.StartsWith(part.Value, StringComparison.Ordinal)
+                        ? BindingPath.NextSeparator(path, part.Value.Length) : -1;
                     foreach (var property in model?["properties"]?.AsArray() ?? [])
                     {
                         string name = property!["path"]!.GetValue<string>();
-                        if (!name.StartsWith(part.Value, StringComparison.OrdinalIgnoreCase) || !Compatible(catalog, document, tag, attribute, property.AsObject(), twoWay))
+                        if (!name.StartsWith(part.Value, StringComparison.OrdinalIgnoreCase) ||
+                            !(dot >= 0 ? CanTraverse(property) :
+                                part.Value.Length == path.Length && catalog.Index?.Provider is RoslynSymbols && CanTraverse(property) ||
+                                Compatible(catalog, document, target, property.AsObject(), out _)))
                         {
                             continue;
                         }
-                        var fullPath = Binding(attribute, tag)?.FirstOrDefault(p => p.Name == "Path");
-                        items.Add(Item(document, name, part.Start, part.Start + (fullPath?.Value.Length ?? part.Value.Length),
+                        items.Add(Item(document, name, part.Start, part.Start + (dot < 0 ? path.Length : dot),
                             detail: (property["signature"]?.ToString() ?? property["type"]!.ToString()) +
                                 (uncertainty is null ? "" : " · " + uncertainty), kind: 10));
                     }
@@ -310,29 +355,58 @@ internal static class LanguageFeatures
                 }
                 string[]? options = part.Name switch
                 {
-                    "Mode" => ["Default", "OneWay", "OneTime", "TwoWay"],
-                    "UpdateSourceTrigger" => ["PropertyChanged", "LostFocus"],
+                    "Mode" => BindingModes,
+                    "UpdateSourceTrigger" => BindingTriggers,
                     "RelativeSource" => ["Self", "TemplatedParent", "FindAncestor"],
                     "ElementName" => document.Tags.Select(t => t.Find("Id")?.Value).OfType<string>().Where(id => NamedElement(document, tag, id) is not null).ToArray(),
-                    "" => ["Path=", "Mode=", "UpdateSourceTrigger=", "StringFormat=", "RelativeSource=", "AncestorType=", "ElementName=", "Converter="],
+                    "BindingGroupName" => document.Groups.Names(tag),
+                    "" => ["Path=", "Mode=", "UpdateSourceTrigger=", "StringFormat=", "RelativeSource=", "AncestorType=", "ElementName=", "Converter=", "FallbackValue=", "TargetNullValue=", "BindingGroupName="],
                     _ => null
                 };
                 foreach (string option in options ?? [])
                 {
                     var target = catalog.Attribute(document, tag, attribute.Name);
-                    if ((option == "TwoWay" || option == "LostFocus") && target?["twoWay"]?.GetValue<bool>() != true ||
+                    if (option is "TwoWay" or "LostFocus" or "Explicit" && target?["twoWay"]?.GetValue<bool>() != true ||
                         option.EndsWith('=') && parts.SkipLast(1).Any(existing => existing.Name + "=" == option))
                     {
                         continue;
                     }
                     if (option.StartsWith(part.Value, StringComparison.OrdinalIgnoreCase))
                     {
-                        items.Add(Item(document, option, part.Start, offset));
+                        int end = part.Name == "BindingGroupName" && Binding(attribute)?.FirstOrDefault(p => p.Name == part.Name) is { } whole
+                            ? whole.Start + whole.Value.Length : offset;
+                        items.Add(Item(document, option, part.Start, end));
                     }
                 }
                 return items;
             }
             var schema = catalog.Attribute(document, tag, attribute.Name);
+            if (tag.Name == "PriorityBinding" && attribute.Name == "BindingGroupName")
+            {
+                foreach (var name in document.Groups.Names(tag))
+                {
+                    if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        items.Add(Item(document, name, attribute.ValueStart, attribute.End));
+                    }
+                }
+                return items;
+            }
+            if (tag.Name == "Binding" && tag.Parent?.Name == "PriorityBinding" && attribute.Name is "Mode" or "UpdateSourceTrigger")
+            {
+                var destination = Target(catalog, document, tag, "Path", []);
+                bool editable = catalog.Attribute(document, destination.Host, destination.Name)?["twoWay"]?.GetValue<bool>() == true;
+                var options = attribute.Name == "Mode" ? BindingModes : BindingTriggers;
+                foreach (var option in options)
+                {
+                    if (!editable && option is "TwoWay" or "Explicit" or "LostFocus") { continue; }
+                    if (option.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        items.Add(Item(document, option, attribute.ValueStart, attribute.ValueStart + attribute.Value.Length));
+                    }
+                }
+                return items;
+            }
             int literalStart = attribute.ValueStart;
             string[] previousValues = [];
             if (schema?["separator"]?.GetValue<string>() is { Length: 1 } separator)
@@ -426,46 +500,64 @@ internal static class LanguageFeatures
         }
     }
 
-    private static bool Compatible(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag tag, FleckDocument.Attribute attribute, JsonObject property, bool twoWay)
+    private static bool Compatible(LanguageCatalog catalog, FleckDocument document, BindingTarget binding,
+        JsonObject property, out (string Item, string Selected)? conflict)
     {
+        var (tag, name, twoWay, converted) = binding;
+        conflict = null;
         string type = property["type"]!.GetValue<string>();
         if (type == "unknown")
         {
-            return attribute.Name != "Command" || property["kind"]?.ToString() == "method";
+            return name != "Command" || property["kind"]?.ToString() == "method";
         }
-        if (attribute.Name == "SelectedItems" && tag.Name == "DataGrid")
+        if (name == "SelectedItems" && tag.Name == "DataGrid")
         {
             // Selection mutates the collection, even when the collection property is getter-only.
-            return type == "model";
+            return catalog.CanSelect(document, tag, property, true, out conflict);
         }
         if (twoWay && property["writable"]?.GetValue<bool>() != true)
         {
             return false;
         }
+        if (converted) { return true; }
         if (catalog.ComponentElement(tag) is not null) {
-            var target = catalog.Attribute(document, tag, attribute.Name);
+            var target = catalog.Attribute(document, tag, name);
             if (target?["readOnly"]?.GetValue<bool>() == true) { return false; }
             return target?["type"]?.GetValue<string>() == type;
         }
-        var schema = catalog.Attribute(document, tag, attribute.Name);
-        return attribute.Name switch
+        var schema = catalog.Attribute(document, tag, name);
+        string? clr = property["clrType"]?.ToString();
+        bool managed = clr is not null || catalog.Index?.Project.Language == "csharp";
+        bool numeric = type is "integer" or "number" || clr?.TrimEnd('?') is
+            "System.Byte" or "System.SByte" or "System.Int16" or "System.UInt16" or "System.Int32" or "System.UInt32" or
+            "System.Int64" or "System.UInt64" or "System.Decimal" or "System.Double" or "System.Single";
+        return name switch
         {
             "Command" => type == "command" && CommandSupports(tag, property),
+            "Binding" when tag.Name == "DataTrigger" => type is "integer" or "number" or "string" or "bool" or "enum",
             "Binding" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type is "integer" or "number" or "string" or "bool" or "enum",
             "RowDepthPath" when tag.Name == "DataGrid" => type == "integer",
-            "Path" when BindingResolver.RawPath(tag, attribute.Name) => type is "integer" or "string" or "bool" or "enum",
+            "Path" when tag.Name == "Binding" && tag.Parent?.Name == "MultiBinding" => true,
+            "Path" when BindingResolver.RawPath(tag, name) => type is "integer" or "string" or "bool" or "enum",
             "Header" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type == "string",
             "Width" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type is "length" or "integer" or "number" or "string",
-            "CommandParameter" => type is "string" or "bool" or "number" or "integer" or "model",
-            "DataContext" or "ItemsSource" or "SelectedItem" => type == "model",
+            "CommandParameter" => type is "string" or "bool" or "number" or "integer" or "model" || managed && type != "command",
+            "SelectedItem" => catalog.CanSelect(document, tag, property, false, out conflict),
+            "SelectedValue" => catalog.CanSelectValue(document, tag, property, out conflict),
+            "SelectedValuePath" => type is "integer" or "number" or "bool" or "enum" or "string",
+            "DataContext" => type == "model" || clr == "System.Object",
+            "ItemsSource" => type == "model" && (property["itemModel"] is not null || clr is null or "Sunfleck.PropertyModel"),
             "Background" or "BorderBrush" or "Foreground" => type == "color",
             "BorderThickness" or "Margin" => type == "thickness",
             "CornerRadius" => type == "cornerRadius",
             "Spacing" or "Padding" => type is "integer" or "number",
-            "Weight" => type == "integer",
+            "Weight" or "TabIndex" => type == "integer",
+            "IsEnabled" => type == "bool" || clr == "System.Boolean?",
+            "ExpandDirection" => type == "enum",
             "IsChecked" when schema?["binding"]?.GetValue<bool>() == true => type is "bool" or "integer" or "number",
-            "SelectedIndex" when schema?["binding"]?.GetValue<bool>() == true => type is "integer" or "number",
-            "Minimum" or "Maximum" or "SmallChange" when schema?["binding"]?.GetValue<bool>() == true => type == "integer",
+            "SelectedIndex" when schema?["binding"]?.GetValue<bool>() == true => numeric,
+            "Minimum" or "Maximum" or "SmallChange" when schema?["binding"]?.GetValue<bool>() == true =>
+                schema["type"]?.ToString() == "number" ? numeric : type == "integer",
             "IsExpanded" when schema?["aliasOf"]?.GetValue<string>() == "Value" => type is "bool" or "integer" or "number",
             "CornerMode" or "ChildCornerMode" or "Visibility" or "FontWeight" or "FontStyle" or "FontStretch" or "TextAlignment" or "TextWrapping" or "TextTrimming" or "TextDecorations" or "FlowDirection" => type == "enum",
             "FontSize" or "LineHeight" or "Opacity" => type == "number",
@@ -478,9 +570,10 @@ internal static class LanguageFeatures
                 document.Tags.Any(child => child.Parent == tag && !child.Closing &&
                     (child.Name == tag.Name + ".ContentTemplate" || child.Name == tag.Name + ".ContentTemplateSelector"))
                 => !twoWay && type is "model" or "string",
-            "Text" or "Content" => twoWay ? type == "string" : type is "string" or "bool" or "integer" or "number",
+            "Text" or "Content" => type is "string" or "bool" or "integer" or "number" ||
+                managed && type != "command" && (!twoWay || type == "enum"),
             "Value" when schema?["binding"]?.GetValue<bool>() == true =>
-                type is "integer" or "number" || type == "bool" &&
+                numeric || type == "bool" &&
                 (schema["values"]?.AsArray().Any(v => v?.GetValue<string>() == "true") == true ||
                  catalog.Attribute(document, tag, "IsExpanded")?["aliasOf"]?.GetValue<string>() == "Value"),
             _ when schema?["binding"]?.GetValue<bool>() == true && schema["type"]?.GetValue<string>() is "bool" or "string" =>
@@ -610,7 +703,7 @@ internal static class LanguageFeatures
         {
             description += catalog.Localize("\n取值：", "\nValues: ") + string.Join(", ", values.Select(value => value!.GetValue<string>()));
         }
-        if (attribute?.Name == "Value" && TryLimits(catalog, document, tag, out long lower, out long upper))
+        if (attribute?.Name == "Value" && TryLimits(catalog, document, tag, out double lower, out double upper))
         {
             description += catalog.Localize($"\n范围为 {lower} … {upper}", $"\nRange {lower} … {upper}");
         }
@@ -891,7 +984,7 @@ internal static class LanguageFeatures
         return new JsonObject { ["data"] = data };
     }
 
-    private static bool TryLimits(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag tag, out long lower, out long upper)
+    private static bool TryLimits(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag tag, out double lower, out double upper)
     {
         lower = upper = 0;
         var value = catalog.Attribute(document, tag, "Value");
@@ -903,9 +996,10 @@ internal static class LanguageFeatures
             return false;
         }
         // A binding or resource reference cannot be evaluated from this document alone.
-        static bool Read(FleckDocument.Attribute? value, JsonObject metadata, out long number) =>
-            long.TryParse(value is null ? metadata["defaultValue"]?.ToString() : value.Value,
-                System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out number);
+        static bool Read(FleckDocument.Attribute? value, JsonObject metadata, out double number) =>
+            double.TryParse(value is null ? metadata["defaultValue"]?.ToString() : value.Value,
+                metadata["type"]?.ToString() == "number" ? System.Globalization.NumberStyles.Float : System.Globalization.NumberStyles.AllowLeadingSign,
+                System.Globalization.CultureInfo.InvariantCulture, out number) && double.IsFinite(number);
         return Read(tag.Find(low), minimum, out lower) && Read(tag.Find(high), maximum, out upper);
     }
 
@@ -1061,6 +1155,45 @@ internal static class LanguageFeatures
                     {
                         continue;
                     }
+                    if (tag.Name == "PriorityBinding" && attribute.Name == "BindingGroupName")
+                    {
+                        if (!document.Groups.Contains(tag, attribute.Value))
+                        {
+                            Add(attribute.ValueStart, attribute.End, "binding_group_missing",
+                                catalog.Localize($"找不到绑定组 {attribute.Value}。",
+                                    $"Binding group {attribute.Value} was not found."), 2);
+                        }
+                        continue;
+                    }
+                    if ((tag.Name == "PriorityBinding" || tag.Name == "Binding" && tag.Parent?.Name == "PriorityBinding") &&
+                        attribute.Name is "StringFormat" or "FallbackValue" or "TargetNullValue")
+                    {
+                        // A composite format such as {0:N2} is literal text here.
+                        continue;
+                    }
+                    if (tag.Name == "Binding" && tag.Parent?.Name == "PriorityBinding" && attribute.Name is "Mode" or "UpdateSourceTrigger")
+                    {
+                        var destination = Target(catalog, document, tag, "Path", []);
+                        var valid = attribute.Name == "Mode" ? BindingModes : BindingTriggers;
+                        bool editable = catalog.Attribute(document, destination.Host, destination.Name)?["twoWay"]?.GetValue<bool>() == true;
+                        if (!valid.Contains(attribute.Value) || !editable && attribute.Value is "TwoWay" or "Explicit" or "LostFocus")
+                        {
+                            Add(attribute.ValueStart, attribute.End, "invalid_property_value",
+                                catalog.Localize($"{destination.Host.Name}.{destination.Name} 不支持 {attribute.Name}={attribute.Value}。",
+                                    $"{destination.Host.Name}.{destination.Name} does not support {attribute.Name}={attribute.Value}."));
+                        }
+                        continue;
+                    }
+                    if (attribute.Name == "IsSynchronizedWithCurrentItem" && attribute.Value is "true" or "True" or "false" or "False")
+                    {
+                        if (attribute.Value is "true" or "True" && tag.Name == "DataGrid" &&
+                            tag.Find("SelectionMode")?.Value is "Multiple" or "Extended")
+                        {
+                            Add(attribute.ValueStart, attribute.ValueStart + attribute.Value.Length, "current_item_selection",
+                                catalog.Localize("当前项同步需要单选模式。", "Current-item synchronization requires single selection."));
+                        }
+                        continue;
+                    }
 
                     if (attribute.Value.StartsWith("{StaticResource ", StringComparison.Ordinal) ||
                         attribute.Value.StartsWith("{DynamicResource ", StringComparison.Ordinal))
@@ -1116,6 +1249,7 @@ internal static class LanguageFeatures
                         bool valid = double.TryParse(attribute.Value, System.Globalization.NumberStyles.Float,
                             System.Globalization.CultureInfo.InvariantCulture, out double value) && double.IsFinite(value);
                         if (!valid || schema["minimum"] is JsonValue min && value < min.GetValue<double>() ||
+                            schema["exclusiveMinimum"] is JsonValue exclusiveMin && value <= exclusiveMin.GetValue<double>() ||
                             schema["maximum"] is JsonValue max && value > max.GetValue<double>()) {
                             Add(attribute.ValueStart, attribute.End, "invalid_property_value", $"Invalid numeric value for {tag.Name}.{attribute.Name}.");
                         }
@@ -1132,7 +1266,7 @@ internal static class LanguageFeatures
                     }
                 }
             }
-            if (TryLimits(catalog, document, tag, out long lower, out long upper))
+            if (TryLimits(catalog, document, tag, out double lower, out double upper))
             {
                 if (lower > upper && (tag.Find("Maximum") ?? tag.Find("Minimum")) is { } invalid)
                 {
@@ -1140,8 +1274,8 @@ internal static class LanguageFeatures
                         catalog.Localize("Minimum 不能大于 Maximum。", "Minimum cannot exceed Maximum."));
                 }
                 else if (tag.Find("Value") is { Closed: true } current &&
-                    long.TryParse(current.Value, System.Globalization.NumberStyles.AllowLeadingSign,
-                        System.Globalization.CultureInfo.InvariantCulture, out long number) && (number < lower || number > upper))
+                    double.TryParse(current.Value, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double number) && double.IsFinite(number) && (number < lower || number > upper))
                 {
                     Add(current.ValueStart, current.End, "value_out_of_range",
                         catalog.Localize($"Value 应在 {lower} 到 {upper} 之间。", $"Value must be between {lower} and {upper}."));
@@ -1161,7 +1295,31 @@ internal static class LanguageFeatures
                 {
                     continue;
                 }
-                if (parts.Any(part => part.Name is "RelativeSource" or "ElementName")) { continue; }
+                if (parts.FirstOrDefault(part => part.Name == "BindingGroupName") is { } group &&
+                    !document.Groups.Contains(tag, group.Value))
+                {
+                    Add(group.Start, group.Start + group.Value.Length, "binding_group_missing",
+                        catalog.Localize($"在当前元素及其父级中找不到绑定组 {group.Value}。",
+                            $"No BindingGroup named {group.Value} was found on this element or its ancestors."), 2);
+                }
+                if (parts.FirstOrDefault(part => part.Name == "ElementName") is { } named)
+                {
+                    if (NamedElement(document, tag, named.Value) is null)
+                    {
+                        Add(named.Start, named.Start + named.Value.Length, "element_missing",
+                            catalog.Localize($"在当前作用域内找不到唯一的元素 {named.Value}。",
+                                $"No unique element named {named.Value} in the current scope."));
+                    }
+                    else if (ElementSource(catalog, document, tag, parts)?["attributes"] is JsonArray attributes &&
+                        !attributes.Any(a => a?["name"]?.ToString() == path.Value))
+                    {
+                        Add(path.Start, path.Start + path.Value.Length, "path_missing",
+                            catalog.Localize($"元素 {named.Value} 没有属性 {path.Value}。",
+                                $"Element {named.Value} has no property named {path.Value}."));
+                    }
+                    continue;
+                }
+                if (parts.Any(part => part.Name == "RelativeSource") || path.Value is "" or ".") { continue; }
                 var (model, uncertainty) = catalog.BindingModel(document, tag, attribute.Name);
                 if (model is null && BindingResolver.RawPath(tag, attribute.Name))
                 {
@@ -1178,12 +1336,22 @@ internal static class LanguageFeatures
                     continue;
                 }
                 var property = model["properties"]!.AsArray().FirstOrDefault(property => property!["path"]!.GetValue<string>() == path.Value)?.AsObject();
-                if (model["sourceOnly"] is not null && path.Value.LastIndexOf('.') is > 0 and var dot &&
-                    catalog.IndexFor(catalog.BindingModelName(document, tag, attribute.Name))?.ContextModel(catalog.BindingPrefix(document, tag, attribute.Name) + path.Value[..dot]) is { } nested)
+                bool knownPath = false;
+                if (property is null && BindingPath.NextSeparator(path.Value, 0) >= 0 &&
+                    (model["sourceOnly"] is not null || LanguageCatalog.HasModelPrefix(model, path.Value)) &&
+                    catalog.IndexFor(catalog.BindingModelName(document, tag, attribute.Name))?.Provider is RoslynSymbols)
                 {
-                    model = nested;
-                    string leaf = path.Value[(dot + 1)..];
-                    property = model["properties"]!.AsArray().FirstOrDefault(p => p?["path"]?.ToString() == leaf)?.AsObject();
+                    if (!catalog.TrySourceProperty(document, tag, attribute.Name, path.Value, out var symbol))
+                    {
+                        // An object-typed segment can acquire its contract at runtime.
+                        continue;
+                    }
+                    knownPath = true;
+                    if (symbol is not null)
+                    {
+                        property = BindingResolver.ProjectProperty(symbol);
+                        property["path"] = path.Value;
+                    }
                 }
                 int severity = uncertainty is null ? 1 : 3;
                 if (property is null)
@@ -1192,7 +1360,7 @@ internal static class LanguageFeatures
                     {
                         continue;
                     }
-                    if (path.Value.Contains('.') && model["properties"]!.AsArray().Any(p => p?["path"]?.GetValue<string>() == path.Value.Split('.')[0] && p?["type"]?.GetValue<string>() == "model"))
+                    if (model["dynamicRow"] is not null || !knownPath && LanguageCatalog.HasModelPrefix(model, path.Value))
                     {
                         continue;
                     }
@@ -1201,15 +1369,19 @@ internal static class LanguageFeatures
                     Add(path.Start, path.Start + path.Value.Length, "path_missing", catalog.Localize($"模型 {bindingModelName} 未导出路径 {path.Value}。", $"Model {bindingModelName} does not export path {path.Value}."), severity);
                     continue;
                 }
-                string mode = Option(parts, "Mode", "Default");
-                if (property["type"]?.ToString() == "unknown" || parts.Any(part => part.Name == "Converter"))
+                if (property["type"]?.ToString() == "unknown")
                 {
                     continue;
                 }
 
-                bool twoWay = mode == "TwoWay" || mode == "Default" && catalog.Attribute(document, tag, attribute.Name)?["defaultMode"]?.GetValue<string>() == "TwoWay";
-                if (twoWay && property["writable"]?.GetValue<bool>() != true &&
-                    !(attribute.Name == "SelectedItems" && tag.Name == "DataGrid"))
+                var target = Target(catalog, document, tag, attribute.Name, parts);
+                var targetSchema = catalog.Attribute(document, target.Host, target.Name);
+                if (targetSchema?["binding"]?.GetValue<bool>() == false && !BindingResolver.RawPath(tag, attribute.Name) && tag.Name != "DataTrigger")
+                {
+                    continue;
+                }
+                if (target.TwoWay && property["writable"]?.GetValue<bool>() != true &&
+                    !(target.Name == "SelectedItems" && target.Host.Name == "DataGrid"))
                 {
                     Add(path.Start, path.Start + path.Value.Length, "read_only", catalog.Localize($"TwoWay 绑定需要可写路径；{path.Value} 为只读。", $"TwoWay binding requires a writable path. {path.Value} is read-only."), severity);
                 }
@@ -1218,9 +1390,24 @@ internal static class LanguageFeatures
                     Add(path.Start, path.Start + path.Value.Length, "command_mismatch", catalog.Localize(
                         $"命令 {path.Value} 不支持 {tag.Find("CommandMode")?.Value} 模式。", $"Command {path.Value} does not support {tag.Find("CommandMode")?.Value} mode."), severity);
                 }
-                else if (!Compatible(catalog, document, tag, attribute, property, twoWay))
+                else if (!Compatible(catalog, document, target, property, out var conflict))
                 {
-                    Add(path.Start, path.Start + path.Value.Length, "type_mismatch", catalog.Localize($"{property["type"]} 类型不能绑定到 {tag.Name}.{attribute.Name}。", $"Type {property["type"]} cannot bind to {tag.Name}.{attribute.Name}."), severity);
+                    string message = conflict is { } types
+                        ? catalog.Localize($"集合元素类型为 {types.Item}，{attribute.Name} 绑定的 {path.Value} 类型为 {types.Selected}。",
+                            $"The collection contains {types.Item}, but {attribute.Name} binds to {path.Value} of type {types.Selected}.")
+                        : catalog.Localize($"{property["type"]} 类型不能绑定到 {target.Host.Name}.{target.Name}。",
+                            $"Type {property["type"]} cannot bind to {target.Host.Name}.{target.Name}.");
+                    Add(path.Start, path.Start + path.Value.Length, "type_mismatch", message, severity);
+                }
+                else if (tag.Name == "DataGrid" && attribute.Name == "SelectedItems" &&
+                    property["clrType"]?.ToString() is { } selection &&
+                    (selection.StartsWith("System.Collections.Generic.IReadOnly", StringComparison.Ordinal) ||
+                     selection.StartsWith("System.Collections.Generic.IEnumerable<", StringComparison.Ordinal) ||
+                     selection == "System.Collections.IEnumerable"))
+                {
+                    Add(path.Start, path.Start + path.Value.Length, "selection_mutability", catalog.Localize(
+                        $"SelectedItems 需要可修改的集合，无法从 {selection} 判断运行时是否可写。",
+                        $"SelectedItems needs a mutable collection. Its declared type {selection} does not guarantee mutability."), 2);
                 }
             }
         }

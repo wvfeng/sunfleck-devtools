@@ -9,7 +9,7 @@ internal sealed class RenameTarget(string model, string path, string mode)
     internal string Model => model;
     internal string Path => path;
     internal string Mode => mode;
-    internal string Member => path[(path.LastIndexOf('.') + 1)..];
+    internal string Member => path[(BindingPath.LastSeparator(path) + 1)..];
     internal Func<string, string, string, bool> Matches { get; set; } = (_, _, _) => false;
 
     internal static string ModeAt(FleckDocument.Tag tag, int start, int end)
@@ -29,7 +29,7 @@ internal sealed partial class LspServer
         (string Path, bool Model, string? Type) property, int offset, string? replacement, CancellationToken token)
     {
         var model = property.Type ?? active.ModelName(document);
-        var path = property.Type is null ? active.InheritedBinding?.Prefix + property.Path : property.Path;
+        var path = property.Type is null ? BindingPath.Combine(active.InheritedBinding?.Prefix, property.Path) : property.Path;
         if (active.ProjectDirectory is not { } root || model is null ||
             StartIndex(uri, document, active, property.Type) is not { } pending)
         {
@@ -48,7 +48,7 @@ internal sealed partial class LspServer
                 --segmentStart;
             }
             var target = new RenameTarget(model, path, RenameTarget.ModeAt(selectedTag, segmentStart,
-                segmentStart + path.Length - path.LastIndexOf('.') - 1));
+                segmentStart + path.Length - BindingPath.LastSeparator(path) - 1));
             var edits = new JsonArray();
             string[] folders;
             var project = pending.Index.Project;
@@ -104,8 +104,8 @@ internal sealed partial class LspServer
                             if (parts is null || parts.Any(p => p.Name is "ElementName" or "RelativeSource")) { continue; }
                             var part = parts.FirstOrDefault(p => p.Name == "Path");
                             if (part is null) { continue; }
-                            var names = part.Value.Split('.');
-                            if (!names.Contains(target.Member)) { continue; }
+                            var segments = BindingPath.Parse(part.Value).ToArray();
+                            if (!segments.Any(segment => segment.Name == target.Member)) { continue; }
                             var scope = active.BindingScope(page, tag, attr.Name);
                             var receiver = scope.Model ?? page.Model ?? inherited?.Model;
                             if (receiver is null || scope.Prefix is null)
@@ -113,20 +113,18 @@ internal sealed partial class LspServer
                                 throw new InvalidOperationException("Unresolved Fleck binding context.");
                             }
                             string prefix = (scope.Model is null && page.Model is null ? inherited?.Prefix : "") + scope.Prefix;
-                            int start = part.Start;
-                            foreach (var name in names)
+                            foreach (var segment in segments)
                             {
-                                int end = start + name.Length;
-                                if (name == target.Member && target.Matches(receiver, prefix + name,
+                                int start = part.Start + segment.Start;
+                                int end = part.Start + segment.End;
+                                if (segment.Name == target.Member && target.Matches(receiver, BindingPath.Combine(prefix, part.Value[..segment.End]),
                                     RenameTarget.ModeAt(tag, start, end)))
                                 {
-                                    if (page.Text[start..end] != name) { throw new InvalidOperationException("Stale binding location."); }
+                                    if (page.Text[start..end] != segment.Name) { throw new InvalidOperationException("Stale binding location."); }
                                     var range = page.Range(start, end);
                                     if (key == uri && start <= offset && offset <= end) { selected = range.DeepClone(); }
                                     changes.Add(new JsonObject { ["range"] = range, ["newText"] = replacement });
                                 }
-                                prefix += name + ".";
-                                start = end + 1;
                             }
                         }
                     }

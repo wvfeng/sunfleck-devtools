@@ -3,6 +3,11 @@ using Sunfleck.Development;
 
 internal static class ComponentTests
 {
+    private sealed class Caption
+    {
+        public string Title { get; set; } = "";
+        public int Count { get; set; }
+    }
     private sealed class TestControl : Control
     {
         internal static int Initialized, Destroyed, Mounted;
@@ -80,6 +85,29 @@ internal static class ComponentTests
             app.RequestClose();
         }
         Check(TestControl.Destroyed == TestControl.Initialized);
+        using (var app = new App(Renderer.Software, headless: true))
+        {
+            app.RegisterComponent<TestControl>("urn:tests", "Card", [new("Title", typeof(string), "default"), new("Count", typeof(int), 12)]);
+            app.RegisterFleckResources([new KeyValuePair<string, string>("card.fleck", resource)]);
+            app.LoadFleck("<Window xmlns='urn:sunfleck:v1' xmlns:c='urn:tests'><c:Card Id='card'/></Window>");
+            var card = app.FindComponent("card");
+            Caption? current = null;
+            using var model = app.CreatePropertyModel().Add("Current", () => current);
+            card.Bind("Title", model, "Current.Title", PropertyBindingMode.TwoWay);
+            card.Bind("Count", model, "Current.Count", PropertyBindingMode.OneWay);
+            Check(card.Get<string>("Title") == "default" && card.Get<int>("Count") == 12);
+            current = new Caption { Title = "initial", Count = 3 };
+            model.NotifyPropertyChanged("Current");
+            Check(card.Get<string>("Title") == "initial" && card.Get<int>("Count") == 3);
+            card.Set("Title", "edited");
+            Check(current.Title == "edited");
+            current = null;
+            model.NotifyPropertyChanged("Current");
+            Check(card.Get<string>("Title") == "default" && card.Get<int>("Count") == 12);
+            current = new Caption { Title = "restored", Count = 4 };
+            model.NotifyPropertyChanged("Current");
+            Check(card.Get<string>("Title") == "restored" && card.Get<int>("Count") == 4);
+        }
         using (var app = new App(Renderer.Software, headless: true)) {
             app.RegisterComponent<TestControl>("urn:tests", "Rating", [new("Extent", typeof(int), 120), new("Inset", typeof(Thickness), new Thickness(3,5,3,5))], template: "Default", parts: [new("PART_Value", NodeKind.Slider)]);
             const string template = "<ControlTemplate xmlns='urn:sunfleck:v1' xmlns:c='urn:tests' Class='Default' Namespace='urn:tests' TargetType='c:Rating'><Slider Id='PART_Value' Width='{TemplateBinding Extent}' Margin='{TemplateBinding Inset}' HorizontalAlignment='Right'/></ControlTemplate>";

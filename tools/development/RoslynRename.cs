@@ -54,11 +54,35 @@ internal sealed partial class RoslynSymbols
                 INamedTypeSymbol? Receiver(string root, string path)
                 {
                     var type = SourceType(root);
-                    var parts = path.Split('.');
-                    foreach (var part in parts[..^1])
+                    var parts = BindingPath.Parse(path).ToArray();
+                    if (parts.Length == 0) { return null; }
+                    for (int i = 0; i < parts.Length - 1; i++)
                     {
-                        if (type?.GetMembers(part) is not [IPropertySymbol { IsStatic: false, IsIndexer: false,
-                            GetMethod.DeclaredAccessibility: Accessibility.Public, Type: INamedTypeSymbol child }] ||
+                        var part = parts[i];
+                        ITypeSymbol? childType = type;
+                        if (part.Name.Length > 0)
+                        {
+                            if (type?.GetMembers(part.Name) is not [IPropertySymbol { IsStatic: false, IsIndexer: false,
+                                GetMethod.DeclaredAccessibility: Accessibility.Public } property]) { return null; }
+                            childType = property.Type;
+                        }
+                        if (childType is null) { return null; }
+                        foreach (var key in part.Keys)
+                        {
+                            if (IndexedType(childType, out _, out _) is not { } element) { return null; }
+                            childType = element;
+                        }
+                        if (part.Current)
+                        {
+                            childType = CollectionElement(childType);
+                        }
+                        else if (i + 1 < parts.Length - 1 && parts[i + 1].Name == "CurrentItem" && IsEnumerable(childType))
+                        {
+                            ++i;
+                            childType = CollectionElement(childType);
+                        }
+                        if (childType is null) { return null; }
+                        if (Underlying(childType) is not INamedTypeSymbol child ||
                             child.IsGenericType || child.ContainingType is not null) { return null; }
                         type = SourceType(child.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString());
                         if (type is null || !type.ContainingAssembly.Identity.Equals(child.ContainingAssembly.Identity)) { return null; }
@@ -67,7 +91,7 @@ internal sealed partial class RoslynSymbols
                 }
 
                 var owner = Receiver(target.Model, target.Path);
-                if (owner is null || owner.TypeKind != TypeKind.Class || owner.GetMembers(member) is not
+                if (owner is null || owner.TypeKind is not (TypeKind.Class or TypeKind.Struct) || owner.GetMembers(member) is not
                     [IPropertySymbol { IsStatic: false, IsOverride: false, IsVirtual: false, IsAbstract: false,
                         DeclaredAccessibility: Accessibility.Public } symbol] ||
                     owner.AllInterfaces.Any(i => i.GetMembers(member).Length != 0)) { return []; }
@@ -113,15 +137,14 @@ internal sealed partial class RoslynSymbols
                         {
                             if (binding!["model"]?.ToString() is not { Length: > 0 } root ||
                                 binding["path"]?.ToString() is not { } path) { continue; }
-                            var names = path.Split('.');
-                            for (int i = names.Length - 1; i >= 0; --i)
+                            foreach (var segment in BindingPath.Parse(path).Reverse())
                             {
-                                if (names[i] == member && target.Matches(root, string.Join(".", names[..(i + 1)]), "Value"))
+                                if (segment.Name == member && target.Matches(root, path[..segment.End], "Value"))
                                 {
-                                    names[i] = replacement;
+                                    path = path[..segment.Start] + replacement + path[segment.End..];
                                 }
                             }
-                            binding["path"] = string.Join(".", names);
+                            binding["path"] = path;
                         }
                         renamed = renamed.WithAdditionalDocumentText(map.Id, SourceText.From(data.ToJsonString(), System.Text.Encoding.UTF8));
                     }

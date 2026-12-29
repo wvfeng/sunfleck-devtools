@@ -8,7 +8,7 @@ namespace Sunfleck.Development;
 
 // An editor lexer: incomplete tags, attributes and Binding expressions remain queryable.
 // Runtime validation continues to use the native parser.
-internal sealed class FleckDocument(string text)
+internal sealed partial class FleckDocument(string text)
 {
     internal sealed class Attribute(string name, string value, int start, int valueStart, int end, bool closed)
     {
@@ -42,13 +42,14 @@ internal sealed class FleckDocument(string text)
             bool hex = digits[0] == 'x';
             return uint.TryParse(hex ? digits.Substring(1) : digits,
                 hex ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out uint code) && code < 128
-                ? ((char)code).ToString() : match.Value;
+                System.Globalization.CultureInfo.InvariantCulture, out uint code) && code <= 0x10ffff && code is not (>= 0xd800 and <= 0xdfff)
+                ? char.ConvertFromUtf32((int)code) : match.Value;
         });
 
     private static string? ValidModel(string name, string separator) =>
         name.Length is > 0 and <= 512 && name.Split(new[] { separator }, StringSplitOptions.None)
-            .All(part => Regex.IsMatch(part, @"\A[A-Za-z_][A-Za-z_0-9]*\z")) ? name : null;
+            .All(part => Regex.IsMatch(part, separator == "::" ? @"\A[A-Za-z_][A-Za-z_0-9]*\z" :
+                @"\A[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}\p{Cf}]*\z")) ? name : null;
 
     internal string? Model => Root is { Name: "Window" or "UserControl" } root ? ResolveModel(root, "Model") : null;
 
@@ -86,6 +87,10 @@ internal sealed class FleckDocument(string text)
     }
     internal static IEnumerable<string> ModelReferences(Tag tag, string model)
     {
+        if (ValidModel(model, model.Contains("::", StringComparison.Ordinal) ? "::" : ".") is null)
+        {
+            yield break;
+        }
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (Tag? current = tag; current is not null; current = current.Parent)
         {

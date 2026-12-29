@@ -47,15 +47,68 @@ function renderProperties(node) {
             { name: t('有效半径（左上起顺时针）', 'Radii TL/TR/BR/BL'), value: corner.effectiveValue }
         ]);
     }
-    table(t('运行时', 'Runtime'), [
+    const runtime = [
         { name: 'ActualWidth (px)', value: node.bounds ? node.bounds[2] - node.bounds[0] : null },
         { name: 'ActualHeight (px)', value: node.bounds ? node.bounds[3] - node.bounds[1] : null },
         { name: 'Bounds (px)', value: node.bounds }, { name: 'Clip (px)', value: node.clip },
         { name: 'EffectiveIsEnabled', value: node.enabled }, { name: 'Focused', value: node.focused }
-    ]);
+    ];
+    if (Object.hasOwn(node, 'bindingGroup')) {
+        runtime.push({ name: 'BindingGroup', value: node.bindingGroup || t('未命名', 'Unnamed') });
+        if (Object.hasOwn(node, 'bindingGroupDirty')) {
+            runtime.push({ name: 'BindingGroup.IsDirty', value: node.bindingGroupDirty });
+        }
+        if (node.bindingGroupErrors) {
+            runtime.push({ name: t('绑定组验证错误', 'Binding group errors'), value: node.bindingGroupErrors });
+        }
+    }
+    if (Object.hasOwn(node, 'isSynchronizedWithCurrentItem') && !node.properties?.some(p => p.name === 'IsSynchronizedWithCurrentItem')) {
+        runtime.push({ name: 'IsSynchronizedWithCurrentItem', value: node.isSynchronizedWithCurrentItem });
+    }
+    if (Object.hasOwn(node, 'currentPosition')) {
+        runtime.push({ name: 'CurrentPosition', value: node.currentPosition },
+            { name: t('当前项模型', 'Current item model'), value: node.currentItemModel === '0' ? null : node.currentItemModel });
+        if (Object.hasOwn(node, 'isCurrentBeforeFirst')) {
+            runtime.push({ name: 'IsCurrentBeforeFirst', value: node.isCurrentBeforeFirst });
+        }
+        if (Object.hasOwn(node, 'isCurrentAfterLast')) {
+            runtime.push({ name: 'IsCurrentAfterLast', value: node.isCurrentAfterLast });
+        }
+    }
+    table(t('运行时', 'Runtime'), runtime);
     if (node.layoutWork) table(t('布局执行（累计）', 'Layout work (cumulative)'),
         Object.entries(node.layoutWork).map(([name, value]) => ({ name, value })));
-    if (node.bindings?.length) table(t('绑定', 'Bindings'), node.bindings.map(b => ({ name: b.path, value: b.attached ? 'Attached' : 'Detached', description: JSON.stringify(b) })));
+    for (const binding of node.bindings || []) {
+        // Preserve string model IDs, including values beyond Number.MAX_SAFE_INTEGER.
+        const priority = Array.isArray(binding.priorityPaths);
+        const rows = [{ name: t('状态', 'Status'), value: binding.attached ? t('已连接', 'Attached') : t('未连接', 'Detached'),
+            description: JSON.stringify(binding) }];
+        if (priority) {
+            rows.push({ name: t('当前路径', 'Active path'), value: binding.activePath });
+            if (Object.hasOwn(binding, 'activeIndex')) {
+                rows.push({ name: t('当前候选项', 'Active candidate'), value: binding.activeIndex == null ? null : binding.activeIndex + 1 });
+            }
+            if (Object.hasOwn(binding, 'activeModel')) {
+                rows.push({ name: t('当前源模型', 'Active source model'), value: binding.activeModel });
+            }
+            binding.priorityPaths.forEach((path, i) => {
+                rows.push({ name: t('候选路径', 'Candidate') + ' ' + (i + 1), value: path });
+                if (Array.isArray(binding.priorityModels)) {
+                    rows.push({ name: t('候选源模型', 'Candidate model') + ' ' + (i + 1), value: binding.priorityModels[i] });
+                }
+            });
+        } else {
+            rows.push({ name: 'Path', value: binding.path });
+        }
+        if (binding.model && !Object.hasOwn(binding, 'activeModel')) rows.push({ name: t('模型', 'Model'), value: binding.model });
+        if (Object.hasOwn(binding, 'bindingGroupName')) {
+            rows.push({ name: 'BindingGroupName', value: binding.bindingGroupName || t('未命名', 'Unnamed') });
+        }
+        if (binding.mode !== undefined) rows.push({ name: 'Mode', value: ['OneWay', 'OneTime', 'TwoWay', 'Default'][binding.mode] ?? binding.mode });
+        if (binding.trigger !== undefined) rows.push({ name: 'UpdateSourceTrigger', value: ['PropertyChanged', 'LostFocus', 'Explicit'][binding.trigger] ?? binding.trigger });
+        if (binding.pending) rows.push({ name: t('等待写回', 'Pending update'), value: true });
+        table(priority ? 'PriorityBinding' : t('绑定', 'Binding'), rows);
+    }
 }
 window.addEventListener('message', event => {
     if (event.data.type === 'properties') renderProperties(event.data.node);

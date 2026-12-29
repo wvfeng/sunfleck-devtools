@@ -185,7 +185,9 @@ function registerInspector(context, debugRequest) {
             channel.appendLine(JSON.stringify(node, null, 2));
             const models = snapshot.inspector?.models;
             if (models) {
-                channel.appendLine(JSON.stringify({ models: [...new Set((node.bindings || []).map(binding => binding.model))]
+                const ids = new Set((node.bindings || []).map(binding => binding.model));
+                if (node.currentItemModel && node.currentItemModel !== '0') ids.add(node.currentItemModel);
+                channel.appendLine(JSON.stringify({ models: [...ids]
                     .map(id => models[id]).filter(Boolean) }, null, 2));
             }
             if (navigate) {

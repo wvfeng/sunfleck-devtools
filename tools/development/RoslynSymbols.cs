@@ -32,16 +32,6 @@ internal sealed partial class RoslynSymbols(IReadOnlyList<string> files, bool tr
     private string? reason;
     private string origin = "roslyn";
 
-    internal LanguageSymbol[] Children(LanguageSymbol member)
-    {
-        if (member.ValueType != "model" || !nested.ContainsKey(member.Source))
-        {
-            return [];
-        }
-        return Find(new SymbolQuery("typeDefinition", member.Name, member.Source), CancellationToken.None)
-            .Symbols.Where(s => s.Kind != "type").ToArray();
-    }
-
     public Task<SymbolResult[]> Query(SymbolProject project, SymbolQuery[] queries, CancellationToken token) =>
         Task.Run(async () =>
         {
@@ -162,39 +152,58 @@ internal sealed partial class RoslynSymbols(IReadOnlyList<string> files, bool tr
                 continue;
             }
             var owner = type.ToDisplayString();
-            rows.Add(new(type.Name, type.ContainingNamespace.ToDisplayString(), "type", source, owner, owner));
-            var seen = new HashSet<string>();
-            for (var current = type; current is not null; current = current.BaseType)
-            {
-                var origins = ToolkitOrigins(current);
-                foreach (var property in current.GetMembers().OfType<IPropertySymbol>())
-                {
-                    if (property.IsStatic || property.IsIndexer || property.GetMethod?.DeclaredAccessibility != Accessibility.Public ||
-                        !seen.Add(property.Name) || Source(origins.GetValueOrDefault(property.Name) ?? property) is not { } location)
-                    {
-                        continue;
-                    }
-                    var element = CollectionElement(property.Type);
-                    var kind = element is null ? PropertyKind(property.Type) : "model";
-                    string[]? modes = null;
-                    if (kind == "command" && property.GetAttributes().FirstOrDefault(a =>
-                        a.AttributeClass?.ToDisplayString() == "Sunfleck.CommandModesAttribute") is { } attr &&
-                        attr.ConstructorArguments.FirstOrDefault().Value is int flags && flags != 0)
-                    {
-                        modes = new[] { "Sync", "Async" }.Where((_, i) => (flags & (1 << i)) != 0).ToArray();
-                    }
-                    if (property.Type is INamedTypeSymbol child)
-                    {
-                        nested[location] = child;
-                    }
-                    rows.Add(new(property.Name, current.ToDisplayString(), "property", location, property.Type.ToDisplayString(),
-                        property.ToDisplayString() + " · " + property.Type.ToDisplayString(), "public",
-                        element is null && property.SetMethod?.DeclaredAccessibility == Accessibility.Public,
-                        modes, kind, kind is not null, true, ItemModel: element));
-                }
-            }
+            rows.Add(new(type.Name, type.ContainingNamespace.ToDisplayString(), "type", source, owner, owner) { ClrSymbol = type });
+            rows.AddRange(Properties(type));
         }
         return new(rows.ToArray(), reason is null, reason, origin);
+    }
+
+    private IEnumerable<LanguageSymbol> Properties(INamedTypeSymbol type, SymbolSource? fallback = null)
+    {
+        var seen = new HashSet<string>();
+        foreach (var current in MemberTypes(type))
+        {
+            var origins = ToolkitOrigins(current);
+            foreach (var property in current.GetMembers().OfType<IPropertySymbol>())
+            {
+                if (property.IsStatic || property.IsIndexer || property.RefKind != RefKind.None ||
+                    property.GetMethod?.DeclaredAccessibility != Accessibility.Public ||
+                    !seen.Add(property.Name))
+                {
+                    continue;
+                }
+                var location = Source(origins.GetValueOrDefault(property.Name) ?? property);
+                if ((location ?? fallback) is not { } source) { continue; }
+                string[]? modes = null;
+                if (property.GetAttributes().FirstOrDefault(a =>
+                    a.AttributeClass?.ToDisplayString() == "Sunfleck.CommandModesAttribute") is { } attr &&
+                    attr.ConstructorArguments.FirstOrDefault().Value is int flags && flags != 0)
+                {
+                    modes = new[] { "Sync", "Async" }.Where((_, i) => (flags & (1 << i)) != 0).ToArray();
+                }
+                if (location is not null && property.Type is INamedTypeSymbol child)
+                {
+                    nested[location] = child;
+                }
+                yield return DescribeProperty(property.Type, property.Name, current.ToDisplayString(), source,
+                    !type.IsValueType && property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false },
+                    property.ToDisplayString(), modes) with { SyntheticLocation = location is null };
+            }
+        }
+    }
+
+    private static LanguageSymbol DescribeProperty(ITypeSymbol type, string name, string owner, SymbolSource location,
+        bool writable, string signature, string[]? modes = null)
+    {
+        var element = CollectionElement(type);
+        bool collection = element is not null || IsEnumerable(type);
+        var kind = collection ? "model" : PropertyKind(type);
+        return new LanguageSymbol(name, owner, "property", location, type.ToDisplayString(),
+            signature + " · " + type.ToDisplayString(), "public",
+            !collection && kind != "command" && writable, modes, kind, kind is not null, true,
+            ItemModel: element is null ? collection ? "System.Object" : null : ClrTypeName(element),
+            ItemValueType: element is null ? collection ? "string" : null : IsText(element) ? PropertyKind(element) : null,
+            ClrType: ClrTypeName(type)) { ClrSymbol = type };
     }
 
     // Index only properties that exist in the actual compilation. Navigation
@@ -250,24 +259,64 @@ internal sealed partial class RoslynSymbols(IReadOnlyList<string> files, bool tr
         return new(RuntimeModels.SourceUri(span.Path), span.StartLinePosition.Line + 1, span.StartLinePosition.Character + 1);
     }
 
-    private static string? CollectionElement(ITypeSymbol type)
+    private static IEnumerable<INamedTypeSymbol> MemberTypes(INamedTypeSymbol type)
     {
-        foreach (var candidate in type.AllInterfaces.Cast<ITypeSymbol>().Prepend(type).OfType<INamedTypeSymbol>())
+        for (var current = type; current is not null; current = current.BaseType)
         {
-            if (candidate.IsGenericType && candidate.OriginalDefinition.ToDisplayString() is
-                "System.Collections.Generic.IList<T>" or "System.Collections.Generic.IReadOnlyList<T>" &&
-                candidate.TypeArguments[0] is { IsReferenceType: true } item)
+            yield return current;
+        }
+        if (type.TypeKind == TypeKind.Interface)
+        {
+            foreach (var parent in type.AllInterfaces)
             {
-                return item.SpecialType == SpecialType.System_String ? "System.String" :
-                    item.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString();
+                yield return parent;
             }
         }
-        return null;
     }
 
+    // Fleck model declarations and the metadata exporter use CLR names, e.g. System.Int32.
+    private static readonly SymbolDisplayFormat ItemTypeFormat =
+        SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.None);
+
+    private static string ClrTypeName(ITypeSymbol type) => type.TypeKind == TypeKind.Dynamic
+        ? "System.Object" : type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(ItemTypeFormat);
+
+    internal static ITypeSymbol? CollectionElement(ITypeSymbol type)
+    {
+        if (type.SpecialType == SpecialType.System_String || IsDynamic(type))
+        {
+            return null;
+        }
+        if (type is IArrayTypeSymbol array)
+        {
+            return array.ElementType;
+        }
+        ITypeSymbol? enumerable = null;
+        foreach (var candidate in type.AllInterfaces.Cast<ITypeSymbol>().Prepend(type).OfType<INamedTypeSymbol>())
+        {
+            var contract = candidate.OriginalDefinition.SpecialType;
+            if (contract is SpecialType.System_Collections_Generic_IList_T or SpecialType.System_Collections_Generic_IReadOnlyList_T)
+            {
+                return candidate.TypeArguments[0];
+            }
+            if (contract == SpecialType.System_Collections_Generic_IEnumerable_T)
+            {
+                enumerable ??= candidate.TypeArguments[0];
+            }
+        }
+        return enumerable;
+    }
+
+    private static bool IsText(ITypeSymbol type) => type.IsValueType || type.TypeKind == TypeKind.Dynamic ||
+        type.SpecialType is SpecialType.System_String or SpecialType.System_Object ||
+        type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString() is "System.Uri" or "System.Version" ||
+        type is INamedTypeSymbol named && MemberTypes(named).Any(t => t.GetAttributes().Any(a =>
+            a.AttributeClass?.ToDisplayString() == "System.ComponentModel.TypeConverterAttribute"));
+
+    // Match the native value exported by PropertyModel without loading or executing user code.
     private static string? PropertyKind(ITypeSymbol type) => type.SpecialType switch
     {
-        SpecialType.System_String => "string",
+        SpecialType.System_String or SpecialType.System_Object => "string",
         SpecialType.System_Boolean => "bool",
         // PropertyModel preserves bool? as an integer so a mixed check state can round-trip.
         _ when type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
@@ -275,10 +324,21 @@ internal sealed partial class RoslynSymbols(IReadOnlyList<string> files, bool tr
         SpecialType.System_Single or SpecialType.System_Double => "number",
         SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_UInt16 or
             SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 => "integer",
-        _ when type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString() is "Sunfleck.Command" or "System.Windows.Input.ICommand" ||
-            type.AllInterfaces.Any(i => i.ToDisplayString() == "System.Windows.Input.ICommand") => "command",
-        _ when type.ToDisplayString() == "Sunfleck.PropertyModel" ||
-            type.AllInterfaces.Any(i => i.ToDisplayString() == "System.ComponentModel.INotifyPropertyChanged") => "model",
-        _ => null
+        _ when type.IsRefLikeType || type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer or TypeKind.Error => null,
+        _ when type.TypeKind == TypeKind.Enum => "enum",
+        _ => type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString() switch
+        {
+            "Sunfleck.Command" or "System.Windows.Input.ICommand" => "command",
+            "Sunfleck.Color" => "color",
+            "Sunfleck.Thickness" => "thickness",
+            "Sunfleck.CornerRadius" => "cornerRadius",
+            "Sunfleck.Point" => "point",
+            "Sunfleck.Size" => "size",
+            "Sunfleck.Matrix" => "matrix",
+            "Sunfleck.Length" => "length",
+            _ when type.AllInterfaces.Any(i => i.ToDisplayString() == "System.Windows.Input.ICommand") => "command",
+            _ when IsText(type) => "string",
+            _ => "model"
+        }
     };
 }

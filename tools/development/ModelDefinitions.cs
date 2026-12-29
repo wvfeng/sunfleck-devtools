@@ -56,31 +56,58 @@ internal sealed class ProjectSymbolIndex(SymbolProject project, ILanguageSymbolP
         {
             return null;
         }
-        var members = Members.ToArray();
-        foreach (string segment in prefix.TrimEnd('.').Split('.'))
+        if (!TryProperty(prefix.TrimEnd('.'), out var owner) || owner is null)
         {
-            var parents = members.Where(s => s.Name == segment && s.ValueType == "model").ToArray();
-            if (parents.Length != 1 || (members = roslyn.Children(parents[0])).Length == 0)
-            {
-                return null;
-            }
+            return null;
         }
+        var members = roslyn.Children(owner);
+        if (members.Length == 0) { return null; }
         var model = BindingResolver.ProjectModel(prefix, members);
         model["sourceOnly"] = true;
         return model;
     }
 
+    internal bool TryProperty(string path, out LanguageSymbol? property)
+    {
+        property = null;
+        return SourceModel is not null && provider is RoslynSymbols roslyn &&
+            roslyn.TryResolvePath(Members, Types.FirstOrDefault(), path, out property);
+    }
+
     internal async Task<LanguageSymbol[]> Children(string path, CancellationToken token)
     {
         var parents = await Resolve(path, token);
-        var requests = parents.Select(p => Lookup(new("typeDefinition", p.Type ?? p.Name, p.Source, p.Owner)).WaitAsync(token));
-        return (await Task.WhenAll(requests)).SelectMany(r => r.Symbols).Where(s => s.Kind != "type").ToArray();
+        if (provider is RoslynSymbols roslyn)
+        {
+            return parents.SelectMany(roslyn.Children).ToArray();
+        }
+        return await ChildrenOf(parents, token);
+    }
+
+    private async Task<LanguageSymbol[]> ChildrenOf(LanguageSymbol[] parents, CancellationToken token)
+    {
+        async Task<LanguageSymbol[]> LookupMembers(LanguageSymbol parent)
+        {
+            if (project.Language == "cpp" && parent.ItemModel is not null)
+            {
+                return BindingResolver.CollectionProperties(parent);
+            }
+            var result = await Lookup(new("typeDefinition", parent.Type ?? parent.Name, parent.Source, parent.Owner)).WaitAsync(token);
+            return project.Language == "cpp" ? BindingResolver.NativeProperties(result.Symbols) : result.Symbols;
+        }
+        var results = await Task.WhenAll(parents.Select(LookupMembers));
+        return results.SelectMany(r => r).Where(s => s.Kind != "type").ToArray();
     }
 
     internal async Task<LanguageSymbol[]> Resolve(string path, CancellationToken token)
     {
+        if (provider is RoslynSymbols)
+        {
+            token.ThrowIfCancellationRequested();
+            return TryProperty(path, out var member) && member is not null ? [member] : [];
+        }
         var candidates = Members;
-        var segments = path.Split('.');
+        var segments = BindingResolver.NativeSegments(path);
         for (int i = 0; i < segments.Length; ++i)
         {
             var found = candidates.Where(s => s.Name == segments[i]).ToArray();
@@ -88,9 +115,7 @@ internal sealed class ProjectSymbolIndex(SymbolProject project, ILanguageSymbolP
             {
                 return found;
             }
-            var nested = await Task.WhenAll(found.Select(s =>
-                Lookup(new("typeDefinition", s.Type ?? s.Name, s.Source, s.Owner)).WaitAsync(token)));
-            candidates = nested.SelectMany(r => r.Symbols).Where(s => s.Kind != "type");
+            candidates = await ChildrenOf(found, token);
         }
         return [];
     }
@@ -101,7 +126,7 @@ internal sealed class ProjectSymbolIndex(SymbolProject project, ILanguageSymbolP
         {
             return symbols;
         }
-        var queries = symbols.Where(s => kind != "definition" || s.Implementation != true)
+        var queries = symbols.Where(s => !s.SyntheticLocation && (kind != "definition" || s.Implementation != true))
             .Select(s => new SymbolQuery(kind, s.Name, s.Source, s.Owner)).Distinct().ToArray();
         if (queries.Length == 0)
         {
@@ -128,6 +153,8 @@ internal static class BindingResolver
 {
     internal static bool RawPath(FleckDocument.Tag tag, string name) =>
         name == "RowDepthPath" && tag.Name == "DataGrid" ||
+        name == "SelectedValuePath" && FleckDocument.IsCollection(tag.Name) ||
+        name == "Path" && tag.Name == "Binding" && tag.Parent?.Name is "MultiBinding" or "PriorityBinding" ||
         name == "Path" && tag.Name.EndsWith("Selector", StringComparison.Ordinal);
 
     // A model declaration describes a type, not an instance. Only the item-facing
@@ -136,9 +163,17 @@ internal static class BindingResolver
         Func<FleckDocument.Tag, string?>? infer = null, Func<string, string?>? resource = null)
     {
         var item = attribute == "Binding" && tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" ||
-                   RawPath(tag, attribute);
+                   RawPath(tag, attribute) && tag.Name != "Binding";
         var prefix = new Stack<string>();
-        string PathPrefix() => prefix.Count == 0 ? "" : string.Join(".", prefix) + ".";
+        string PathPrefix()
+        {
+            string result = "";
+            foreach (var path in prefix)
+            {
+                result = BindingPath.Combine(result, path) + (path.EndsWith('/') ? "" : ".");
+            }
+            return result;
+        }
         for (var scope = attribute == "DataContext" ? tag.Parent : tag; scope is not null; scope = scope.Parent)
         {
             if (scope.Name == "ControlTemplate")
@@ -169,12 +204,14 @@ internal static class BindingResolver
             }
             if (!item && scope.Find("DataContext") is { } local)
             {
-                if (LanguageFeatures.Binding(local) is not { } parts || parts.Any(p => p.Name != "Path") ||
-                    parts.FirstOrDefault()?.Value is not { Length: > 0 } path)
+                if (LanguageFeatures.Binding(local) is not { } parts || parts.Any(p => p.Name is not ("Path" or "Mode")))
                 {
                     return default;
                 }
-                prefix.Push(path);
+                if (parts.FirstOrDefault(p => p.Name == "Path")?.Value is { Length: > 0 } path && path != ".")
+                {
+                    prefix.Push(path);
+                }
             }
         }
         return item ? default : (null, PathPrefix());
@@ -199,9 +236,49 @@ internal static class BindingResolver
         {
             return null;
         }
-        int end = part.Value.IndexOf('.', offset - part.Start);
-        return (prefix + (end < 0 ? part.Value : part.Value[..end]), false, scope.Model);
+        int end = BindingPath.NextSeparator(part.Value, offset - part.Start);
+        return (BindingPath.Combine(prefix, end < 0 ? part.Value : part.Value[..end]), false, scope.Model);
     }
+
+    internal static string[] NativeSegments(string path)
+    {
+        var result = new List<string>();
+        foreach (var segment in BindingPath.Parse(path))
+        {
+            if (segment.Keys.Length != 0) { return []; }
+            if (segment.Name.Length != 0) { result.Add(segment.Name); }
+            if (segment.Current) { result.Add("CurrentItem"); }
+        }
+        return result.ToArray();
+    }
+
+    // These properties belong to the native view. They have no declaration
+    // on the C++ owner of the collection, so F12 and rename must skip them.
+    internal static LanguageSymbol[] CollectionProperties(LanguageSymbol collection)
+    {
+        LanguageSymbol Property(string name, string type, string valueType) =>
+            new(name, collection.Type ?? collection.Name, "property", collection.Source, type,
+                type + " " + name, "public", Writable: false, Readable: true, ValueType: valueType) { SyntheticLocation = true };
+        return [
+            Property("Count", "int64_t", "integer"), Property("Revision", "int64_t", "integer"),
+            Property("CurrentItem", collection.ItemModel!, collection.ItemValueType ?? "model"),
+            Property("CurrentPosition", "int64_t", "integer"),
+            Property("IsCurrentBeforeFirst", "bool", "bool"), Property("IsCurrentAfterLast", "bool", "bool")
+        ];
+    }
+
+    private static string? NativeValueType(string type) => type switch
+    {
+        "bool" => "bool",
+        "int" or "short" or "long" or "unsigned" or "unsigned int" or "long long" or
+            "int16_t" or "int32_t" or "int64_t" or "uint16_t" or "uint32_t" or "uint64_t" => "integer",
+        "float" or "double" => "number",
+        "std::string" or "std::string_view" => "string",
+        "ui_color" => "color", "ui_model" or "ui_model*" => "model",
+        "ui_text_alignment" or "ui_visibility" or "ui_font_weight" => "enum",
+        _ when type.StartsWith("std::basic_string<char", StringComparison.Ordinal) => "string",
+        _ => null
+    };
 
     // All three native providers report a declared type. Keep the declaration
     // location, and use the wrapped value for completion and compatibility checks.
@@ -226,7 +303,8 @@ internal static class BindingResolver
                     type = type[..^1].Trim();
                 }
             }
-            if (type.StartsWith("std::shared_ptr<", StringComparison.Ordinal) && type.EndsWith('>'))
+            while ((type.StartsWith("std::shared_ptr<", StringComparison.Ordinal) ||
+                type.StartsWith("std::optional<", StringComparison.Ordinal)) && type.EndsWith('>'))
             {
                 type = type[(type.IndexOf('<') + 1)..^1].Trim();
             }
@@ -249,27 +327,22 @@ internal static class BindingResolver
             if (collection && type.EndsWith('>'))
             {
                 var inner = type[(type.IndexOf('<') + 1)..^1].Trim();
-                if (!inner.Contains('<') && !inner.Contains(','))
+                if (inner.StartsWith("std::optional<", StringComparison.Ordinal) && inner.EndsWith('>'))
+                {
+                    inner = inner[(inner.IndexOf('<') + 1)..^1].Trim();
+                }
+                if (NativeValueType(inner) is not null || !inner.Contains('<') && !inner.Contains(','))
                 {
                     element = inner;
                 }
             }
-            var value = type switch
-            {
-                _ when collection => "model",
-                "bool" => "bool",
-                "int" or "long" or "unsigned" or "unsigned int" or "long long" or "int32_t" or "int64_t" => "integer",
-                "float" or "double" => "number",
-                "std::string" or "std::string_view" => "string",
-                "ui_color" => "color", "ui_model" or "ui_model*" => "model",
-                "ui_text_alignment" or "ui_visibility" or "ui_font_weight" => "enum",
-                _ when type.StartsWith("std::basic_string<char", StringComparison.Ordinal) => "string",
-                _ => s.ValueType
-            };
+            var value = collection ? "model" : NativeValueType(type) ?? s.ValueType;
+            var scalar = element is null ? null : NativeValueType(element);
             var setter = "set" + char.ToUpperInvariant(s.Name[0]) + s.Name[1..];
             bool writable = s.Writable == true || (s.Kind is "getter" or "method" &&
                 (setters.Contains((s.Owner, setter)) || setters.Contains((s.Owner, s.Name))));
-            return s with { Type = type, ValueType = value, Writable = !collection && writable, ItemModel = s.ItemModel ?? element };
+            return s with { Type = type, ValueType = value, Writable = !collection && writable, ItemModel = s.ItemModel ?? element,
+                ItemValueType = s.ItemValueType ?? (scalar is "model" or "color" ? null : scalar) };
         }).ToArray();
     }
 
@@ -282,15 +355,33 @@ internal static class BindingResolver
             {
                 continue;
             }
-            var s = group.First();
-            properties.Add(new JsonObject
-            {
-                ["path"] = s.Name, ["source"] = s.Source.Json(), ["type"] = s.ValueType ?? "unknown",
-                ["itemModel"] = s.ItemModel, ["writable"] = s.Writable, ["signature"] = s.Signature, ["kind"] = s.Kind,
-                ["commandModes"] = s.CommandModes is null ? null : new JsonArray(s.CommandModes.Select(m => (JsonNode?)m).ToArray())
-            });
+            properties.Add(ProjectProperty(group.First()));
         }
         return new JsonObject { ["name"] = name, ["properties"] = properties };
+    }
+
+    internal static JsonObject ProjectProperty(LanguageSymbol symbol)
+    {
+        var property = new JsonObject
+        {
+            ["path"] = symbol.Name, ["source"] = symbol.SyntheticLocation ? null : symbol.Source.Json(), ["type"] = symbol.ValueType ?? "unknown",
+            ["itemModel"] = symbol.ItemModel, ["itemValueType"] = symbol.ItemValueType, ["clrType"] = symbol.ClrType,
+            ["writable"] = symbol.Writable, ["signature"] = symbol.Signature, ["kind"] = symbol.Kind,
+            ["commandModes"] = symbol.CommandModes is null ? null : new JsonArray(symbol.CommandModes.Select(m => (JsonNode?)m).ToArray())
+        };
+        if (symbol.ClrSymbol is { } type)
+        {
+            property["traversable"] = RoslynSymbols.Traversable(symbol);
+            if (symbol.ItemModel is not null)
+            {
+                property["fixedSelection"] = RoslynSymbols.FixedSelection(type);
+                if (symbol.ItemValueType is null && RoslynSymbols.CollectionElement(type) is { } element)
+                {
+                    property["itemContracts"] = new JsonArray(RoslynSymbols.Contracts(element).Select(c => (JsonNode?)c).ToArray());
+                }
+            }
+        }
+        return property;
     }
 }
 
@@ -304,6 +395,7 @@ internal sealed partial class LanguageCatalog
     internal ComponentBinding? InheritedBinding { get; set; }
     internal string? ModelName(FleckDocument document) => document.Model ?? InheritedBinding?.Model;
     internal Dictionary<string, ProjectSymbolIndex> ScopedIndexes { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, JsonObject> ScalarRows { get; } = new(StringComparer.Ordinal);
     internal ProjectSymbolIndex? IndexFor(string? name)
     {
         if (name is not null && ScopedIndexes.TryGetValue(name, out var scoped))
@@ -314,7 +406,16 @@ internal sealed partial class LanguageCatalog
         return name is not null && Index?.SourceModel?["name"]?.ToString() is { } root && name != root ? null : Index;
     }
 
-    internal string? CollectionElement(FleckDocument document, FleckDocument.Tag tag)
+    internal bool TrySourceProperty(FleckDocument document, FleckDocument.Tag tag, string attribute, string path,
+        out LanguageSymbol? property)
+    {
+        property = null;
+        return BindingPrefix(document, tag, attribute) is { } prefix &&
+            IndexFor(BindingModelName(document, tag, attribute)) is { } index &&
+            index.TryProperty(BindingPath.Combine(prefix, path), out property);
+    }
+
+    private JsonNode? CollectionProperty(FleckDocument document, FleckDocument.Tag tag)
     {
         if (tag.Find("ItemsSource") is not { } source || LanguageFeatures.Binding(source) is not { } parts ||
             parts.Any(part => part.Name is "ElementName" or "RelativeSource" or "Converter") ||
@@ -324,13 +425,124 @@ internal sealed partial class LanguageCatalog
         }
         var (model, _) = BindingModel(document, tag, "ItemsSource");
         var property = model?["properties"]?.AsArray().FirstOrDefault(p => p?["path"]?.ToString() == path);
-        if (property is null && path.LastIndexOf('.') is > 0 and var dot)
+        // A live model snapshot may provide only the native model kind. Recover
+        // the CLR element contract from source without overriding explicit metadata.
+        if ((property is null && BindingPath.NextSeparator(path, 0) >= 0) ||
+            (property?["type"]?.ToString() == "model" && property["itemValueType"] is null &&
+             property["itemModel"] is null && model?["sourceOnly"] is null))
         {
-            var prefix = BindingPrefix(document, tag, "ItemsSource") + path[..dot];
-            var child = IndexFor(BindingModelName(document, tag, "ItemsSource"))?.ContextModel(prefix);
-            property = child?["properties"]?.AsArray().FirstOrDefault(p => p?["path"]?.ToString() == path[(dot + 1)..]);
+            if (TrySourceProperty(document, tag, "ItemsSource", path, out var symbol) && symbol is not null)
+            {
+                return BindingResolver.ProjectProperty(symbol);
+            }
         }
-        return property?["itemModel"]?.GetValue<string>();
+        return property;
+    }
+
+    internal string? CollectionElement(FleckDocument document, FleckDocument.Tag tag)
+    {
+        var property = CollectionProperty(document, tag);
+        var name = property?["itemModel"]?.GetValue<string>();
+        if (property?["itemValueType"]?.GetValue<string>() is { } kind)
+        {
+            // Primitive rows expose a synthetic, read-only Value. Do not navigate
+            // to a similarly named CLR member or leak the outer model into the template.
+            name ??= "(" + kind + ")";
+            if (ScalarRows.ContainsKey(name)) { return name; }
+            var fields = new JsonArray();
+            if (tag.Find("ItemsSource") is { } source &&
+                LanguageFeatures.Binding(source)?.FirstOrDefault(p => p.Name == "Path")?.Value is { } path &&
+                IndexFor(BindingModelName(document, tag, "ItemsSource"))?.Provider is RoslynSymbols roslyn &&
+                TrySourceProperty(document, tag, "ItemsSource", path, out var collection) &&
+                collection?.ItemModel == name)
+            {
+                foreach (var member in roslyn.RowMembers(collection))
+                {
+                    fields.Add(BindingResolver.ProjectProperty(member));
+                }
+            }
+            if (!fields.Any(field => field?["path"]?.ToString() == "Value"))
+            {
+                fields.Add(new JsonObject
+                {
+                    ["path"] = "Value", ["type"] = kind, ["clrType"] = property["itemModel"]?.ToString(), ["writable"] = false
+                });
+            }
+            var row = new JsonObject { ["name"] = name, ["properties"] = fields };
+            if (name == "System.Object") { row["dynamicRow"] = true; }
+            ScalarRows.Add(name, row);
+        }
+        return name;
+    }
+
+    internal bool CanSelectValue(FleckDocument document, FleckDocument.Tag tag, JsonObject property,
+        out (string Item, string Selected)? conflict)
+    {
+        if (tag.Find("SelectedValuePath")?.Value is not { Length: > 0 } path || path == ".")
+        {
+            return CanSelect(document, tag, property, false, out conflict);
+        }
+        conflict = null;
+        // The key is resolved in the row scope. The destination lives in the
+        // collection owner's scope and may have a completely different name.
+        var (row, _) = BindingModel(document, tag, "SelectedValuePath");
+        var key = row?["properties"]?.AsArray().FirstOrDefault(p => p?["path"]?.ToString() == path);
+        if (key is null && TrySourceProperty(document, tag, "SelectedValuePath", path, out var symbol) && symbol is not null)
+        {
+            key = BindingResolver.ProjectProperty(symbol);
+        }
+        if (key is null) { return true; }
+        var selected = property["clrType"]?.ToString();
+        if (selected == "System.Object") { return true; }
+        if (selected is not null && key["clrType"]?.ToString() is { } expected)
+        {
+            if (expected == "System.Object" || expected.TrimEnd('?') == selected.TrimEnd('?')) { return true; }
+            conflict = (expected, selected);
+            return false;
+        }
+        return key["type"]?.ToString() == property["type"]?.ToString();
+    }
+
+    internal bool CanSelect(FleckDocument document, FleckDocument.Tag tag, JsonObject property, bool multiple,
+        out (string Item, string Selected)? conflict)
+    {
+        conflict = null;
+        var source = CollectionProperty(document, tag);
+        string? kind = property["type"]?.ToString();
+        string? selected = property[multiple ? "itemModel" : "clrType"]?.ToString();
+        if (multiple)
+        {
+            var itemsPath = tag.Find("ItemsSource") is { } items
+                ? LanguageFeatures.Binding(items)?.FirstOrDefault(p => p.Name == "Path")?.Value : null;
+            if (kind != "model" || property["fixedSelection"]?.GetValue<bool>() == true ||
+                itemsPath is not null && itemsPath == property["path"]?.ToString() ||
+                selected is null && property["clrType"]?.ToString() is not (null or "Sunfleck.PropertyModel"))
+            {
+                return false;
+            }
+        }
+        if (selected is "System.Object" or "Sunfleck.PropertyModel")
+        {
+            return true;
+        }
+        // The ABI alone cannot distinguish a Guid from decimal, or two enums.
+        if (selected is not null && source?["itemModel"]?.ToString() is { } item)
+        {
+            if (item == "System.Object" || selected.TrimEnd('?') == item.TrimEnd('?') ||
+                source["itemContracts"] is JsonArray contracts && contracts.Any(c => c?.ToString() == selected))
+            {
+                return true;
+            }
+            if (source["itemValueType"] is null && source["itemContracts"] is null && kind == "model")
+            {
+                // A metadata-only entity may implement the selected interface.
+                return true;
+            }
+            conflict = (item, selected);
+            return false;
+        }
+        if (multiple) { return true; }
+        return source?["itemValueType"]?.ToString() is { } itemKind ? kind == itemKind : kind == "model";
     }
 
     internal (string? Model, string? Prefix) BindingScope(FleckDocument document, FleckDocument.Tag tag, string attribute) =>

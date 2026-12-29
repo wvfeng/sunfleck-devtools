@@ -283,7 +283,7 @@ async function main() {
                 textDocument: document, position: { line: 0, character: text.indexOf(name) + 1 }
             });
             try {
-                await verify(definition);
+                await verify(definition, document);
             } finally {
                 const closing = wait('textDocument/publishDiagnostics', p => p.uri === document.uri && p.version === undefined);
                 send('textDocument/didClose', { textDocument: document });
@@ -315,7 +315,10 @@ async function main() {
                 fs.mkdirSync(folder);
                 fs.writeFileSync(path.join(folder, 'fleck.project.json'), '{"language":"cpp","compileCommands":"compile_commands.json"}');
                 fs.writeFileSync(path.join(folder, 'Model.h'),
-                    'namespace Example { struct Base { void Run(); }; struct SplitModel : Base { void Other(); }; }');
+                    'namespace sunfleck { template<class T> struct ObservableCollection {}; }\n' +
+                    'namespace Example { struct Base { void Run(); }; struct Row { int quantity; }; ' +
+                    'struct SplitModel : Base { void Other(); sunfleck::ObservableCollection<Row> rows; ' +
+                    'sunfleck::ObservableCollection<int> numbers; }; }');
                 fs.writeFileSync(path.join(folder, 'SplitModel.cpp'), '#include "Model.h"\n');
                 fs.writeFileSync(path.join(folder, 'Commands.cpp'), '#include "Model.h"\nvoid Example::Base::Run() {}\n');
                 fs.writeFileSync(path.join(folder, 'Other.cpp'), '#include "Model.h"\nvoid Example::SplitModel::Other() {}\n');
@@ -326,9 +329,20 @@ async function main() {
             }
             for (const project of ['native-a', 'native-b', 'native-a']) {
                 const folder = path.join(fixture, project);
-                await withPage(folder, '<Window xmlns="urn:sunfleck:v1" xmlns:m="cpp-namespace:Example" Model="m:SplitModel"><StackPanel>' +
-                    '<Button Command="{Binding Run}"/><Button Command="{Binding Other}"/></StackPanel></Window>', async definition => {
+                const source = '<Window xmlns="urn:sunfleck:v1" xmlns:m="cpp-namespace:Example" Model="m:SplitModel"><StackPanel>' +
+                    '<Button Command="{Binding Run}"/><Button Command="{Binding Other}"/><TextBlock Text="{Binding rows/quantity}"/>' +
+                    '<TextBlock Text="{Binding rows.CurrentPosition}"/>' +
+                    '<ItemsControl ItemsSource="{Binding numbers}"><ItemsControl.ItemTemplate><DataTemplate>' +
+                    '<TextBlock Text="{Binding Value}"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>' +
+                    '</StackPanel></Window>';
+                await withPage(folder, source, async (definition, document) => {
                     assert.equal((await definition('SplitModel'))?.uri, pathToFileURL(path.join(folder, 'Model.h')).href);
+                    assert.equal((await definition('quantity'))?.uri, pathToFileURL(path.join(folder, 'Model.h')).href);
+                    for (const name of ['quantity', 'CurrentPosition', 'Value']) {
+                        const items = await request('textDocument/completion', { textDocument: document,
+                            position: { line: 0, character: source.indexOf(name) + 1 } });
+                        assert.ok(items.some(item => item.label === name), JSON.stringify(items));
+                    }
                     for (const [name, file] of [['Run', 'Commands.cpp'], ['Other', 'Other.cpp']]) {
                         const location = await definition(name);
                         assert.equal(location?.uri, pathToFileURL(path.join(folder, file)).href, JSON.stringify(location));
@@ -525,7 +539,39 @@ async function main() {
             'namespace Example { public partial class Desktop : Base<string> { public Child User => throw new System.Exception(); }',
             'public partial class Desktop { public int Count => 1; public int ReadCount() => Count; public System.Collections.ObjectModel.ObservableCollection<Child> Rows { get; } = new(); public bool? Mixed { get; set; } }',
             'public class Base<T> { public T Caption { get; set; } }',
-            'public class Child : System.ComponentModel.INotifyPropertyChanged { public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged; public string Name => ""; } }'
+            'public class Child : System.ComponentModel.INotifyPropertyChanged { public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged; public string Name => ""; }',
+            'public interface IBaseConfig { decimal Fee { get; set; } }',
+            'public interface IConfig : IBaseConfig { System.Guid Key { get; set; } }',
+            'public class Details { public System.DateTime? Due { get; set; } }',
+            '[System.ComponentModel.TypeConverter(typeof(System.ComponentModel.StringConverter))] public class Code {}',
+            'public class Invoice { public decimal Price { get; set; } public System.DateTime Created { get; set; } ' +
+                'public System.DateTimeOffset Changed { get; set; } public int? Quantity { get; set; } public Code Code { get; set; } ' +
+                'public int Total { get; set; } public double Ratio { get; set; } public bool Paid { get; set; } ' +
+                'public System.DayOfWeek Day { get; set; } ' +
+                'public IConfig Config => throw new System.Exception(); public Details Detail { get; } = new(); ' +
+                'public System.Collections.Generic.List<int> Numbers { get; } = new(); ' +
+                'public System.Collections.Generic.IReadOnlyList<int?> Counts => throw new System.Exception(); ' +
+                'public System.Collections.Generic.IEnumerable<System.Guid> Keys => throw new System.Exception(); } }',
+            '#nullable enable',
+            'namespace Example { using System; using System.Collections.Generic;',
+            'public class Selection { public List<int> Values { get; } = new(); public Details? Child { get; private set; }',
+            'public int? Selected { get; set; } public System.Windows.Input.ICommand? Save { get; } }',
+            'public class Picker { public Selection? Current { get; set; }',
+            'public List<int> Numbers { get; } = new(); public List<int?> Counts { get; } = new();',
+            'public List<Guid> Keys { get; } = new(); public List<decimal> Prices { get; } = new();',
+            'public List<DayOfWeek> Days { get; } = new(); public List<string> Names { get; } = new();',
+            'public List<Child> Rows { get; } = new(); public Child? PickRow { get; set; }',
+            'public int? PickNumber { get; set; } public int PickTotal { get; set; } public long PickWide { get; set; }',
+            'public Guid? PickKey { get; set; } public decimal PickPrice { get; set; } public DateTime? PickDate { get; set; }',
+            'public DayOfWeek PickDay { get; set; } public ConsoleColor PickColor { get; set; }',
+            'public string? PickName { get; set; } public object? PickAny { get; set; } public int PickReadOnly => 1;',
+            'public List<object> Mixed { get; } = new(); public System.Collections.ArrayList Legacy { get; } = new();',
+            'public Dictionary<string, Selection> Lookup { get; } = new(); public List<Selection> Choices { get; } = new();',
+            'public Selection[] Array { get; } = []; public int[] Fixed { get; } = []; public IReadOnlyList<int> ReadOnly => Fixed;',
+            'public bool? Busy { get; set; } public string? 中文属性 { get; set; }',
+            'public Position Origin { get; set; } public List<Position> Locations { get; } = new(); }',
+            'public struct Position { public int Coordinate { get; set; } }',
+            'public class ChoiceList : List<Selection> { } }'
         ].join('\n'));
         const csDoc = { uri: pathToFileURL(path.join(csRoot, 'Main.fleck')).href };
         const csPage = '<Window Model="vm:Desktop" xmlns="urn:sunfleck:v1" xmlns:vm="clr-namespace:Example"><StackPanel>' +
@@ -576,6 +622,287 @@ async function main() {
             assert.equal((await definition('Rows}')).range.start.line, 2);
             assert.equal((await definition('Name}'))?.range.start.line, 4, 'Infer ObservableCollection<Child>');
             assert.equal((await definition('Caption}')).range.start.line, 3);
+        });
+        const fields = ['Price', 'Created', 'Changed', 'Quantity', 'Code', 'Total', 'Ratio', 'Paid', 'Config.Key', 'Config.Fee', 'Detail.Due'];
+        const invoice = '<Window xmlns="urn:sunfleck:v1" Model="Example.Invoice"><StackPanel>' +
+            fields.map(field => '<TextBox Text="{Binding ' + field + '}"/>').join('') +
+            '<TextBlock Text="{Binding Day}"/><TextBlock Text="{Binding Detail}"/>' +
+            '<TextBox DataContext="{Binding Detail}" Text="{Binding Due}"/>' +
+            '<ListView ItemsSource="{Binding Numbers}"><ListView.ItemTemplate><DataTemplate>' +
+            '<TextBlock Text="{Binding Value}"/></DataTemplate></ListView.ItemTemplate></ListView>' +
+            '<ItemsControl ItemsSource="{Binding Keys}"><ItemsControl.ItemTemplate><DataTemplate>' +
+            '<TextBlock Text="{Binding Value, Mode=OneWay}"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>' +
+            '<ItemsControl ItemsSource="{Binding Counts}"><ItemsControl.ItemTemplate><DataTemplate>' +
+            '<TextBlock Text="{Binding Value, Mode=OneTime}"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>' +
+            '</StackPanel></Window>';
+        await withPage(csRoot, invoice, async (definition, textDocument) => {
+            assert.equal((await definition('Invoice')).range.start.line, 9);
+            for (const [name, line] of [['Fee', 5], ['Key}', 6], ['Due}', 7], ['Numbers', 9]]) {
+                assert.equal((await definition(name))?.range.start.line, line, name);
+            }
+            const query = (method, token) => request('textDocument/' + method, {
+                textDocument, position: { line: 0, character: invoice.indexOf(token) + 1 }
+            });
+            for (const field of [...fields, 'Day', 'Detail', 'Numbers', 'Keys', 'Value']) {
+                const name = field.split('.').pop();
+                const choices = await query('completion', name + '}');
+                assert.ok(choices.some(item => item.label === name), field + ' ' + JSON.stringify(choices));
+            }
+            assert.match((await query('hover', 'Value}')).contents.value, /System\.Int32\.Value\ninteger/);
+            assert.match((await query('hover', 'Value,')).contents.value, /System\.Guid\.Value\nstring/);
+            assert.match((await query('hover', 'Value, Mode=OneTime')).contents.value, /System\.Int32\?\.Value\nstring/);
+            const change = async (version, text) => {
+                const updated = wait('textDocument/publishDiagnostics', p => p.uri === textDocument.uri && p.version === version);
+                send('textDocument/didChange', { textDocument: { ...textDocument, version }, contentChanges: [{ text }] });
+                return (await updated).diagnostics.filter(d => d.severity === 1);
+            };
+            assert.deepEqual(await change(2, invoice), []);
+            const errors = await change(3, invoice.replace('Text="{Binding Price}"', 'IsEnabled="{Binding Price}"')
+                .replace('TextBlock Text="{Binding Value}"', 'TextBox Text="{Binding Value}"'));
+            assert.ok(errors.some(d => d.code === 'read_only'), JSON.stringify(errors));
+            if (process.env.SUNFLECK_REQUIRE_MSBUILD) {
+                assert.ok(errors.some(d => d.code === 'type_mismatch'), JSON.stringify(errors));
+            }
+            // A metadata file can describe Value directly. A live snapshot may only
+            // know that Keys is a model, leaving the element contract to Roslyn.
+            await request('sunfleck/setModels', { models: [{ name: 'Example.Invoice', properties: [
+                ...fields.filter(path => !path.includes('.')).map(path => ({
+                    path, type: ({ Total: 'integer', Ratio: 'number', Paid: 'bool' })[path] || 'string', writable: true
+                })),
+                { path: 'Day', type: 'enum', writable: true },
+                { path: 'Config', type: 'model', writable: false },
+                { path: 'Detail', type: 'model', writable: false },
+                { path: 'Numbers', type: 'model', itemModel: 'System.Int32', itemValueType: 'integer', writable: false },
+                { path: 'Counts', type: 'model', itemModel: 'System.Int32?', itemValueType: 'string', writable: false },
+                { path: 'Keys', type: 'model', writable: false }
+            ] }] });
+            assert.deepEqual(await change(4, invoice), []);
+            assert.ok((await query('completion', 'Fee}')).some(item => item.label === 'Fee'));
+            assert.doesNotMatch((await query('hover', 'Fee}')).contents.value, /Not exported/);
+            assert.match((await query('hover', 'Value}')).contents.value, /System\.Int32\.Value\ninteger/);
+            assert.match((await query('hover', 'Value,')).contents.value, /System\.Guid\.Value\nstring/);
+            await request('sunfleck/setModels', { models: [] });
+        });
+        const picker = '<Window xmlns="urn:sunfleck:v1" Model="Example.Picker"><StackPanel>' +
+            '<ListView ItemsSource="{Binding Numbers}" SelectedItem="{Binding PickNumber}"/>' +
+            '<ComboBox ItemsSource="{Binding Counts}" SelectedItem="{Binding PickTotal, Mode=TwoWay}"/>' +
+            '<ListView ItemsSource="{Binding Keys}" SelectedItem="{Binding PickKey}"/>' +
+            '<ListView ItemsSource="{Binding Prices}" SelectedItem="{Binding PickPrice}"/>' +
+            '<ListView ItemsSource="{Binding Days}" SelectedItem="{Binding PickDay}"/>' +
+            '<ListView ItemsSource="{Binding Names}" SelectedItem="{Binding PickName}"/>' +
+            '<ListView ItemsSource="{Binding Rows}" SelectedItem="{Binding PickRow}"/>' +
+            '<ListView ItemsSource="{Binding Numbers}" SelectedItem="{Binding PickAny}"/>' +
+            '<ListView ItemsSource="{Binding Numbers}" SelectedItem="{Binding PickReadOnly, Mode=OneWay}"/>' +
+            '<ListView ItemsSource="{Binding Current.Values}" SelectedItem="{Binding Current.Selected}"/>' +
+            '<ListView DataContext="{Binding Current}" ItemsSource="{Binding Values}" SelectedItem="{Binding Selected}"/>' +
+            '<TextBox Text="{Binding Current.Child.Due}"/></StackPanel></Window>';
+        await withPage(csRoot, picker, async (definition, textDocument) => {
+            for (const [token, line] of [['PickNumber}', 19], ['Current.', 14], ['Values}', 12], ['Selected}', 13], ['Due}', 7]]) {
+                assert.equal((await definition(token))?.range.start.line, line, token);
+            }
+            const complete = (token, text = picker) => request('textDocument/completion', {
+                textDocument, position: { line: 0, character: text.indexOf(token) + 1 }
+            });
+            const choices = async (token, text) => (await complete(token, text)).map(item => item.label).sort();
+            assert.deepEqual(await choices('PickNumber}'), ['PickAny', 'PickNumber', 'PickTotal']);
+            assert.deepEqual(await choices('PickKey}'), ['PickAny', 'PickKey']);
+            assert.deepEqual(await choices('PickDay}'), ['PickAny', 'PickDay']);
+            assert.deepEqual(await choices('PickRow}'), ['PickAny', 'PickRow']);
+            assert.ok((await choices('PickReadOnly,')).includes('PickReadOnly'));
+            assert.ok((await choices('Selected}')).includes('Selected'));
+            assert.ok((await choices('Due}')).includes('Due'));
+            for (const token of ['Current.Selected', 'Child.Due']) {
+                const name = token.split('.')[0];
+                const item = (await complete(token)).find(i => i.label === name);
+                assert.equal(item?.textEdit.range.end.character, picker.indexOf(token) + name.length, token);
+            }
+            const change = async (version, text) => {
+                const updated = wait('textDocument/publishDiagnostics', p => p.uri === textDocument.uri && p.version === version);
+                send('textDocument/didChange', { textDocument: { ...textDocument, version }, contentChanges: [{ text }] });
+                return (await updated).diagnostics.filter(d => d.severity === 1);
+            };
+            assert.deepEqual(await change(2, picker), []);
+            const errors = await change(3, picker.replace('PickNumber}', 'PickWide}').replace('PickKey}', 'PickPrice}')
+                .replace('PickDay}', 'PickColor}').replace('PickRow}', 'PickTotal}').replace('PickAny}', 'PickReadOnly}')
+                .replace('Current.Child.Due', 'Current.Child.Missing'));
+            if (process.env.SUNFLECK_REQUIRE_MSBUILD) {
+                assert.equal(errors.filter(d => d.code === 'type_mismatch').length, 4, JSON.stringify(errors));
+                assert.ok(errors.some(d => d.message.includes('System.Guid') && d.message.includes('System.Decimal')));
+                assert.ok(errors.some(d => d.message.includes('System.Int32') && d.message.includes('System.Int64')));
+                assert.ok(errors.some(d => d.code === 'read_only'), JSON.stringify(errors));
+                assert.ok(errors.some(d => d.code === 'path_missing'), JSON.stringify(errors));
+            }
+            // Exported metadata can identify types directly. Live snapshots only
+            // have the native kind, so recover the selection contract from source.
+            await request('sunfleck/setModels', { models: [{ name: 'Example.Picker', properties: [
+                { path: 'Numbers', type: 'model', itemModel: 'System.Int32', itemValueType: 'integer', writable: false },
+                { path: 'Exported', type: 'string', clrType: 'System.Int32?', writable: true },
+                { path: 'Keys', type: 'model', writable: false },
+                { path: 'PickKey', type: 'string', writable: true },
+                { path: 'Current', type: 'model', writable: true },
+                { path: 'Current.Values', type: 'model', writable: false }
+            ] }] });
+            const live = '<Window xmlns="urn:sunfleck:v1" Model="Example.Picker"><StackPanel>' +
+                '<ListView ItemsSource="{Binding Numbers}" SelectedItem="{Binding Exported}"/>' +
+                '<ListView ItemsSource="{Binding Keys}" SelectedItem="{Binding PickKey}"/>' +
+                '<ListView ItemsSource="{Binding Current.Values}" SelectedItem="{Binding Current.Selected}"/>' +
+                '<TextBox Text="{Binding Current.Child.Due}"/></StackPanel></Window>';
+            assert.deepEqual(await change(4, live), []);
+            assert.ok((await choices('Due}', live)).includes('Due'), 'Null child below a partially resolved model');
+            const invalid = await change(5, live.replace('PickKey}', 'Exported}').replace('Child.Due', 'Child.Missing'));
+            assert.ok(invalid.some(d => d.code === 'type_mismatch'), JSON.stringify(invalid));
+            assert.ok(invalid.some(d => d.code === 'path_missing'), JSON.stringify(invalid));
+            await request('sunfleck/setModels', { models: [] });
+        });
+        const pathsPage = body => '<Window xmlns="urn:sunfleck:v1" Model="Example.Picker"><StackPanel>' + body +
+            '</StackPanel></Window>';
+        const nestedPaths = pathsPage(
+            '<Button Command="{Binding Current.Save}" CommandParameter="{Binding PickDay}" TabIndex="{Binding PickTotal}"/>' +
+            '<TextBlock><TextBlock.Text><MultiBinding Converter="Label">' +
+            '<Binding Path="Current.Child.Due"/><Binding Path="PickTotal"/></MultiBinding></TextBlock.Text></TextBlock>' +
+            '<TextBox Text="{Binding Choices[0].Selected, UpdateSourceTrigger=Explicit}"/>' +
+            '<TextBox Text="{Binding Lookup[a.b].Child.Due}"/><TextBox Text="{Binding Array[0].Selected}"/>' +
+            '<TextBlock Text="{Binding Array.Length}"/><TextBlock Text="{Binding PickDate.Year}"/>' +
+            '<TextBlock Text="{Binding Origin.Coordinate}"/><TextBlock Text="{Binding PickAny.Name}"/>' +
+            '<TextBox Text="{Binding 中文属性}"/><TextBox Text="{Binding PickDay}"/>' +
+            '<TextBlock IsEnabled="{Binding Busy}" Text="{Binding Current.Selected, FallbackValue=\'missing\', TargetNullValue=\'empty\'}"/>' +
+            '<TextBlock Text="{Binding}"/><TextBlock Text="{Binding Path=.}"/>' +
+            '<TextBlock Text="{Binding PickPrice, StringFormat=\'Price {0:N2}\'}"/>' +
+            '<ListView ItemsSource="{Binding Mixed}" SelectedItem="{Binding PickAny}"/>' +
+            '<ListView ItemsSource="{Binding Legacy}" SelectedItem="{Binding PickAny}"/>' +
+            '<ItemsControl ItemsSource="{Binding Lookup}"><ItemsControl.ItemTemplate><DataTemplate>' +
+            '<StackPanel><TextBlock Text="{Binding Key}"/><TextBlock Text="{Binding Value}"/></StackPanel>' +
+            '</DataTemplate></ItemsControl.ItemTemplate></ItemsControl>' +
+            '<ItemsControl ItemsSource="{Binding Locations}"><ItemsControl.ItemTemplate><DataTemplate>' +
+            '<TextBlock Text="{Binding Coordinate}"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>');
+        await withPage(csRoot, nestedPaths, async (definition, textDocument) => {
+            if (!process.env.SUNFLECK_REQUIRE_MSBUILD) { return; }
+            let version = 1;
+            const change = async text => {
+                ++version;
+                const updated = wait('textDocument/publishDiagnostics', p => p.uri === textDocument.uri && p.version === version);
+                send('textDocument/didChange', { textDocument: { ...textDocument, version }, contentChanges: [{ text }] });
+                return (await updated).diagnostics;
+            };
+            const labels = async (text, token) => {
+                const character = text.indexOf(token) + token.length;
+                assert.ok(character >= token.length, token);
+                return (await request('textDocument/completion', { textDocument, position: { line: 0, character } })).map(i => i.label);
+            };
+            for (const [name, line] of [['Save}', 13], ['Due"', 7], ['Selected, Update', 13], ['Due}', 7], ['中文属性}', 26]]) {
+                assert.equal((await definition(name))?.range.start.line, line, name);
+            }
+            const references = await request('textDocument/references', {
+                textDocument, position: { line: 0, character: nestedPaths.indexOf('Selected, Update') + 1 }
+            });
+            assert.equal(references.filter(ref => ref.uri === textDocument.uri).length, 3, JSON.stringify(references));
+            for (const [token, name] of [['Current.S', 'Save'], ['Current.Child.D', 'Due'], ['Lookup[a.b].Ch', 'Child'],
+                ['Array[0].S', 'Selected'], ['Origin.C', 'Coordinate'], ['UpdateSourceTrigger=E', 'Explicit'],
+                ['{Binding Key', 'Key'], ['{Binding Coo', 'Coordinate']]) {
+                assert.ok((await labels(nestedPaths, token)).includes(name), token);
+            }
+            const options = await labels(nestedPaths, 'PickPrice, ');
+            assert.ok(options.includes('FallbackValue=') && options.includes('TargetNullValue='), JSON.stringify(options));
+            const valid = (await change(nestedPaths)).filter(d => d.severity === 1);
+            assert.deepEqual(valid, []);
+            const partial = pathsPage('<TextBox Text="{Binding Current.C}"/>');
+            await change(partial);
+            assert.ok((await labels(partial, 'Current.C')).includes('Child'), 'The intermediate property is getter-only');
+            const errors = await change(pathsPage(
+                '<TextBlock DataContext="{Binding Current, Mode=OneWay}" Text="{Binding Missing}"/>' +
+                '<TextBlock><TextBlock.Text><MultiBinding Converter="Label">' +
+                '<Binding Path="Current.Typo.Due"/><Binding Path="PickTotal"/></MultiBinding></TextBlock.Text></TextBlock>' +
+                '<TextBlock Text="{Binding Lookup[city].Typo}"/><TextBlock Text="{Binding Choices.Count.Missing}"/>' +
+                '<TextBlock Id="label" Text="{Binding Invalid, ElementName=label}"/><TextBlock Text="{Binding Text, ElementName=missing}"/>' +
+                '<ListView ItemsSource="{Binding Current}"/><ListView ItemsSource="{Binding Rows}" SelectedItem="{Binding Current}"/>' +
+                ['Names', 'Fixed', 'Numbers', 'ReadOnly'].map(path => '<DataGrid SelectionMode="Multiple" ItemsSource="{Binding Numbers}" SelectedItems="{Binding ' +
+                    path + '}"/>').join('')));
+            for (const [code, count] of [['path_missing', 5], ['element_missing', 1], ['type_mismatch', 5], ['selection_mutability', 1]]) {
+                assert.equal(errors.filter(d => d.code === code).length, count, code + ' ' + JSON.stringify(errors));
+            }
+            const selectedValue = pathsPage(
+                '<ComboBox ItemsSource="{Binding Choices}" SelectedValuePath="Selected" SelectedValue="{Binding PickNumber, Mode=TwoWay}"/>' +
+                '<ListView ItemsSource="{Binding Choices}" SelectedValuePath="Child.Due" SelectedValue="{Binding PickDate, Mode=TwoWay}"/>' +
+                '<TextBox Text="{Binding PickReadOnly, Converter=Label}"/>' +
+                '<TextBox Text="{Binding PickPrice, Converter=Label, Mode=TwoWay}"/>');
+            const selectedErrors = await change(selectedValue);
+            assert.deepEqual(selectedErrors.filter(d => d.severity === 1), []);
+            assert.ok((await labels(selectedValue, 'SelectedValuePath="S')).includes('Selected'));
+            const keys = await labels(selectedValue, 'SelectedValue="{Binding Pick');
+            assert.ok(keys.includes('PickNumber') && keys.includes('PickTotal') && !keys.includes('PickKey'), JSON.stringify(keys));
+            const incompatible = await change(selectedValue.replace('PickNumber,', 'PickKey,')
+                .replace('Child.Due', 'Child.Missing').replace('PickPrice,', 'PickReadOnly,'));
+            for (const code of ['type_mismatch', 'path_missing', 'read_only']) {
+                assert.ok(incompatible.some(d => d.code === code), code + ' ' + JSON.stringify(incompatible));
+            }
+            const views = pathsPage(
+                '<StackPanel.BindingGroup><BindingGroup Name="Edit"/></StackPanel.BindingGroup>' +
+                '<ComboBox ItemsSource="{Binding Choices}" IsSynchronizedWithCurrentItem="true"/>' +
+                '<Slider Minimum="-2.25" Maximum="1.5" SmallChange="0.125" Value="1.375"/>' +
+                '<Slider Minimum="{Binding PickPrice}" SmallChange="{Binding PickPrice}" Value="{Binding PickPrice}"/>' +
+                '<TextBlock Text="{Binding Choices/}"/><TextBox Text="{Binding Choices/Selected, BindingGroupName=Edit}"/>' +
+                '<StackPanel DataContext="{Binding Choices}"><TextBlock Text="{Binding /}"/>' +
+                '<TextBox Text="{Binding /Selected, BindingGroupName=Edit}"/></StackPanel>' +
+                '<TextBlock Text="{Binding Choices.CurrentItem.Selected}"/>' +
+                '<TextBlock IsEnabled="{Binding Choices.IsCurrentBeforeFirst}" Text="{Binding Choices.CurrentPosition}"/>' +
+                '<TextBlock><TextBlock.Text><PriorityBinding FallbackValue="none" TargetNullValue="empty">' +
+                '<Binding Path="Choices/Child.Due"/><Binding Path="PickTotal" StringFormat="{0:N2}"/>' +
+                '</PriorityBinding></TextBlock.Text></TextBlock>' +
+                '<TextBox><TextBox.Text><PriorityBinding BindingGroupName="Edit"><Binding Path="PickReadOnly" Converter="Label"/>' +
+                '<Binding Path="Current.Selected" Mode="TwoWay" UpdateSourceTrigger="Explicit"/>' +
+                '</PriorityBinding></TextBox.Text></TextBox>' +
+                '<StackPanel><StackPanel.BindingGroup><BindingGroup Name="Edit"/></StackPanel.BindingGroup>' +
+                '<TextBox Text="{Binding PickTotal, BindingGroupName=Edit}"/></StackPanel>');
+            const atView = (method, token, extra = {}) => {
+                const start = views.indexOf(token);
+                assert.ok(start >= 0, token);
+                return request('textDocument/' + method, { textDocument,
+                    position: { line: 0, character: start + token.length }, ...extra });
+            };
+            const problems = await change(views);
+            assert.deepEqual(problems.filter(d => d.severity <= 2), []);
+            for (const [token, name] of [['Choices/S', 'Selected'], ['{Binding /S', 'Selected'],
+                ['Choices.CurrentItem.S', 'Selected'], ['Choices/Child.D', 'Due'], ['BindingGroupName=E', 'Edit'],
+                ['Choices.CurrentP', 'CurrentPosition'], ['Choices.Is', 'IsCurrentAfterLast'],
+                ['<PriorityB', 'PriorityBinding'], ['<StackPanel.BindingG', 'StackPanel.BindingGroup'], ['BindingGroupName="E', 'Edit'],
+                ['<BindingGroup N', 'Name'], ['<Binding Path="Current.Selected" M', 'Mode'],
+                ['Mode="T', 'TwoWay'], ['UpdateSourceTrigger="E', 'Explicit'],
+                ['IsSynchronizedWithCurrentItem="t', 'true'], ['SmallChange="{Binding PickP', 'PickPrice']]) {
+                const suggestions = await labels(views, token);
+                assert.ok(suggestions.includes(name), token + ' ' + JSON.stringify(suggestions));
+            }
+            for (const [token, line] of [['Choices/S', 13], ['{Binding /S', 13], ['CurrentItem.S', 13], ['Choices/Child.D', 7]]) {
+                assert.equal((await atView('definition', token))?.range.start.line, line, token);
+            }
+            const selectedRefs = await atView('references', 'Choices/S');
+            assert.equal(selectedRefs.filter(ref => ref.uri === textDocument.uri).length, 4, JSON.stringify(selectedRefs));
+            assert.match((await atView('hover', 'SmallChange="0.125" Val')).contents.value, /-2\.25.*1\.5/);
+            const group = 'BindingGroupName=E';
+            assert.equal((await atView('definition', group)).range.start.character, views.indexOf('Edit'));
+            assert.equal((await atView('prepareRename', group)).placeholder, 'Edit');
+            assert.equal((await atView('references', group, { context: { includeDeclaration: true } })).length, 4);
+            const groupEdits = (await atView('rename', group, { newName: '编辑' })).documentChanges[0];
+            assert.equal(groupEdits.textDocument.version, version);
+            assert.deepEqual(groupEdits.edits.map(e => e.newText), ['编辑', '编辑', '编辑', '编辑']);
+            assert.ok(groupEdits.edits.every(e => e.range.start.character < views.lastIndexOf('<BindingGroup ')));
+            const shadowed = views.replace('</TextBox><StackPanel><StackPanel.BindingGroup><BindingGroup Name="Edit"',
+                '</TextBox><StackPanel><StackPanel.BindingGroup><BindingGroup Name="Child"');
+            // The same use would resolve to the nested group after renaming.
+            await change(shadowed);
+            await assert.rejects(atView('rename', group, { newName: 'Child' }), /conflict/);
+            const invalidViews = await change(views.replace('1.375', '1.625').replace('0.125', '0')
+                .replace('Choices/Child.Due', 'Choices/Child.Typo').replace('/Selected, BindingGroupName=Edit}', '/Selected, BindingGroupName=Missing}')
+                .replace('Current.Selected" Mode=', 'PickReadOnly" Mode=')
+                .replace('SmallChange="{Binding PickPrice}', 'SmallChange="{Binding PickName}')
+                .replace('<ComboBox', '<DataGrid SelectionMode="Multiple"'));
+            for (const code of ['value_out_of_range', 'invalid_property_value', 'binding_group_missing', 'path_missing',
+                'type_mismatch', 'read_only', 'current_item_selection']) {
+                assert.ok(invalidViews.some(d => d.code === code), code + ' ' + JSON.stringify(invalidViews));
+            }
+        });
+        await withPage(csRoot, '<Window xmlns="urn:sunfleck:v1" Model="Example.ChoiceList">' +
+            '<TextBlock Text="{Binding /Selected}"/></Window>', async definition => {
+            assert.equal((await definition('Selected}'))?.range.start.line, 13, 'Collection root with current item');
         });
         const scoped = '<Window xmlns="urn:sunfleck:v1" Model="Example.Desktop"><StackPanel Id="shell">' +
             '<TextBlock Id="caption" Text="{Binding Caption}"/>' +

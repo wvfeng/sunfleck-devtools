@@ -7,7 +7,12 @@ internal static class DevelopmentTests
     {
         public string Name => throw new InvalidOperationException("Metadata must not call getters.");
         public int Writable { get; set; }
-        public object Unsupported { get; } = new();
+        public object DynamicValue { get; } = new();
+        public decimal Price { get; set; }
+        public List<int> Codes { get; } = [];
+        public MetadataModel? Child { get; set; }
+        public Guid Identifier { get; init; }
+        public string this[int index] => throw new InvalidOperationException("Indexer must not be exported.");
     }
     private static void Check(bool condition, string message)
     {
@@ -272,7 +277,15 @@ internal static class DevelopmentTests
         }
         using (var metadata = JsonDocument.Parse(PropertyModel.DescribeType<MetadataModel>()))
         {
-            Check(metadata.RootElement.GetProperty("properties").GetArrayLength() == 2, "Unsupported members exported or supported members missing.");
+            var properties = metadata.RootElement.GetProperty("properties").EnumerateArray()
+                .ToDictionary(p => p.GetProperty("path").GetString()!);
+            Check(properties.Count == 7 && !properties["Identifier"].GetProperty("writable").GetBoolean() &&
+                properties["Price"].GetProperty("type").GetString() == "string" &&
+                properties["DynamicValue"].GetProperty("type").GetString() == "string" &&
+                properties["Child"].GetProperty("type").GetString() == "model" &&
+                properties["Codes"].GetProperty("itemModel").GetString() == "System.Int32" &&
+                properties["Codes"].GetProperty("itemValueType").GetString() == "integer",
+                "Default metadata must match the runtime projection without exporting indexers.");
         }
         using (var app = new App(Renderer.Software, headless: true))
         {
