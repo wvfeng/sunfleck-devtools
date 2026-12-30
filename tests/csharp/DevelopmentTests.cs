@@ -9,6 +9,8 @@ internal static class DevelopmentTests
         public int Writable { get; set; }
         public object DynamicValue { get; } = new();
         public decimal Price { get; set; }
+        public Decimal128? Exact { get; set; }
+        public List<decimal> Readings { get; } = [];
         public List<int> Codes { get; } = [];
         public MetadataModel? Child { get; set; }
         public Guid Identifier { get; init; }
@@ -279,8 +281,10 @@ internal static class DevelopmentTests
         {
             var properties = metadata.RootElement.GetProperty("properties").EnumerateArray()
                 .ToDictionary(p => p.GetProperty("path").GetString()!);
-            Check(properties.Count == 7 && !properties["Identifier"].GetProperty("writable").GetBoolean() &&
-                properties["Price"].GetProperty("type").GetString() == "string" &&
+            Check(properties.Count == 9 && !properties["Identifier"].GetProperty("writable").GetBoolean() &&
+                properties["Price"].GetProperty("type").GetString() == "decimal" &&
+                properties["Exact"].GetProperty("type").GetString() == "decimal" &&
+                properties["Readings"].GetProperty("itemValueType").GetString() == "decimal" &&
                 properties["DynamicValue"].GetProperty("type").GetString() == "string" &&
                 properties["Child"].GetProperty("type").GetString() == "model" &&
                 properties["Codes"].GetProperty("itemModel").GetString() == "System.Int32" &&

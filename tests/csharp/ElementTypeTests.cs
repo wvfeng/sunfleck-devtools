@@ -533,19 +533,29 @@ internal static class ElementTypeTests
                     public int Score { get => throw new System.Exception(); set => throw new System.Exception(); }
                     [FleckProperty(Default = "2.5,4", Effects = PropertyEffects.Bindable | PropertyEffects.Animatable | PropertyEffects.AffectsMeasure)]
                     public Point Offset { get => Get<Point>("Offset"); set => Set("Offset", value); }
+                    [FleckProperty(Default = "0.1000000000000000000000000001", Mode = PropertyBindingMode.TwoWay)]
+                    public decimal Ratio { get => Get<decimal>("Ratio"); set => Set("Ratio", value); }
                 }
                 """);
             string uri = RuntimeModels.SourceUri(Path.Combine(directory, "Main.fleck"));
             catalog.LoadComponents(uri);
             Check(catalog.Errors.Count == 0, string.Join("\n", catalog.Errors));
-            var document = new FleckDocument("<Window xmlns='urn:sunfleck:v1' xmlns:c='urn:tests'><c:Card Score='3'/><c:Empty/></Window>");
+            var document = new FleckDocument("<Window xmlns='urn:sunfleck:v1' xmlns:c='urn:tests'><StackPanel><c:Card Score='3' Ratio='0.1000000000000000000000000002'/><c:Empty/></StackPanel></Window>");
             var card = document.Tags.Single(t => t.Name == "c:Card");
+            var ratio = catalog.Attribute(document, card, "Ratio");
+            Check(ratio?["type"]?.GetValue<string>() == "decimal" && ratio["defaultMode"]?.GetValue<string>() == "TwoWay" &&
+                ratio["twoWay"]?.GetValue<bool>() == true && ratio["animatable"]?.GetValue<bool>() == false,
+                "Decimal property metadata from the C# source generator");
+            var validation = catalog.ValidateComponents(document);
+            Check(validation is null, "Generated decimal property rejected an exact literal: " + validation?.Message);
+            var invalidRatio = new FleckDocument(document.Text.Replace("0.1000000000000000000000000002", "1.2.3"));
+            Check(catalog.ValidateComponents(invalidRatio) is not null, "Generated decimal property accepted malformed text");
             Check(catalog.Attribute(document, card, "Score")?["defaultMode"]?.GetValue<string>() == "TwoWay", "Code-only property metadata before build");
             Check(catalog.Attribute(document, card, "Offset")?["type"]?.GetValue<string>() == "point", "Typed component metadata before build");
             Check(catalog.Attribute(document, card, "Offset")?["animatable"]?.GetValue<bool>() == true &&
                 catalog.Attribute(document, card, "Offset")?["twoWay"]?.GetValue<bool>() == false &&
                 catalog.Attribute(document, card, "Offset")?["propertyFlags"]?.GetValue<int>() == 69, "Declared effects flow through generator and editor metadata");
-            foreach (var text in new[] { "c:Card", "Score=" }) {
+            foreach (var text in new[] { "c:Card", "Score=", "Ratio=" }) {
                 var definition = LanguageFeatures.Definition(catalog, document, document.Text.IndexOf(text, StringComparison.Ordinal) + 1);
                 Check(definition?["uri"]?.GetValue<string>().EndsWith("Card.cs", StringComparison.Ordinal) == true, "Code-only F12: " + text);
             }

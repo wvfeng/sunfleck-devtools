@@ -329,6 +329,7 @@ internal sealed partial class ClangWorker(string root, string page, SymbolQuery[
         string? value = result switch
         {
             "bool" => "bool", "int" or "unsigned int" or "long" or "long long" => "integer",
+            "ui_decimal" or "decimal" or "sunfleck::decimal" or "std::optional<sunfleck::decimal>" => "decimal",
             "float" or "double" => "number", "std::string" or "std::string_view" => "string", _ => null
         };
         string[]? modes = null;

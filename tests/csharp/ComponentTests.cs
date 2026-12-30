@@ -15,8 +15,64 @@ internal static class ComponentTests
         protected override void OnMounted() { ++Mounted; }
         protected override void OnDestroyed() { ++Destroyed; }
     }
+    private static void DecimalProperties()
+    {
+        const decimal initial = 0.1000000000000000000000000001m;
+        const decimal literal = 0.1000000000000000000000000002m;
+        const string page = """
+            <Window xmlns="urn:sunfleck:v1" xmlns:c="urn:tests">
+              <StackPanel>
+                <c:Gauge Id="first"/>
+                <c:Gauge Id="second" Ratio="0.1000000000000000000000000002"/>
+              </StackPanel>
+            </Window>
+            """;
+        static void Check(bool condition, string message)
+        {
+            if (!condition) { throw new InvalidOperationException(message); }
+        }
+        using var app = new App(Renderer.Software, headless: true);
+        var parsed = PropertyValues.Parse<decimal>("0.1000000000000000000000000001");
+        Check(parsed == initial, "Fleck decimal default lost precision during parsing");
+        var exact = Decimal128.Parse("1234567890123456789012345678901234");
+        app.RegisterComponent<TestControl>("urn:tests", "Gauge",
+            [new("Ratio", typeof(decimal), parsed, Mode: PropertyBindingMode.TwoWay),
+             new("Exact", typeof(Decimal128), exact)]);
+        app.RegisterFleckResources([new("gauge.fleck",
+            "<UserControl xmlns='urn:sunfleck:v1' Class='Tests.Gauge' Namespace='urn:tests'><TextBlock/></UserControl>")]);
+        Check(app.ValidateFleckWithComponents(page) is null, "Valid decimal literal was rejected");
+        Check(app.ValidateFleckWithComponents(page.Replace("0.1000000000000000000000000002", "1.2.3")) is not null,
+            "Invalid decimal literal was accepted");
+        app.LoadFleck(page);
+        var first = app.FindComponent("first");
+        var second = app.FindComponent("second");
+        var wide = first.DescribeProperty("Exact");
+        Check(wide.Type == PropertyValueType.Decimal && wide.DefaultValue is Decimal128 bits &&
+            bits == exact && first.Get<Decimal128>("Exact") == exact,
+            "Decimal128 component metadata narrowed a 34-digit default");
+        var metadata = first.DescribeProperty("Ratio");
+        Check(metadata.Type == PropertyValueType.Decimal && metadata.DefaultValue is decimal value && value == initial &&
+            metadata.Effects.HasFlag(PropertyEffects.TwoWay) && !metadata.Effects.HasFlag(PropertyEffects.Animatable),
+            "Decimal component metadata did not preserve the typed default and effects");
+        Check(first.Get<decimal>("Ratio") == initial && second.Get<decimal>("Ratio") == literal,
+            "Distinct decimal defaults and local values were conflated");
+        var source = decimal.MaxValue;
+        using var model = app.CreatePropertyModel().Add("Ratio", () => source, v => source = v);
+        first.Bind("Ratio", model, "Ratio");
+        Check(first.Get<decimal>("Ratio") == decimal.MaxValue, "Decimal component binding lost the source value");
+        first.Set("Ratio", literal);
+        Check(source == literal, "Decimal component write did not reach the model");
+        source = -initial;
+        model.NotifyPropertyChanged("Ratio");
+        Check(first.Get<decimal>("Ratio") == -initial && second.Get<decimal>("Ratio") == literal,
+            "Decimal model refresh lost precision or changed another instance");
+        first.ClearLayer("Ratio");
+        Check(first.Get<decimal>("Ratio") == initial && first.GetValueSource("Ratio") == PropertyValueSource.Default,
+            "Clearing the binding did not restore the exact default");
+    }
     internal static void Run()
     {
+        DecimalProperties();
         static void Check(bool condition) { if (!condition) { throw new InvalidOperationException("Component assertion failed."); } }
         const string resource = "<UserControl xmlns='urn:sunfleck:v1' Class='Tests.Card' Namespace='urn:tests'><StackPanel><TextBlock Id='label' Text='{Binding Title, RelativeSource=Self}'/><TextBox Id='editor'/></StackPanel></UserControl>";
         const string page = "<Window xmlns='urn:sunfleck:v1' xmlns:c='urn:tests'><StackPanel><c:Card Id='first' FontSize='26' FontWeight='Bold' Title='one' Offset='2.5,-4' Insets='1,2,3,4' Ink='#80aabbcc' Extent='Auto'/><c:Card Id='second' Title='two'/></StackPanel></Window>";

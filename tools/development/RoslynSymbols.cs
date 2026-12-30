@@ -322,6 +322,9 @@ internal sealed partial class RoslynSymbols(IReadOnlyList<string> files, bool tr
         _ when type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
             TypeArguments: [{ SpecialType: SpecialType.System_Boolean }] } => "integer",
         SpecialType.System_Single or SpecialType.System_Double => "number",
+        SpecialType.System_Decimal => "decimal",
+        _ when type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
+            TypeArguments: [{ SpecialType: SpecialType.System_Decimal }] } => "decimal",
         SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_UInt16 or
             SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 => "integer",
         _ when type.IsRefLikeType || type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer or TypeKind.Error => null,
@@ -330,6 +333,7 @@ internal sealed partial class RoslynSymbols(IReadOnlyList<string> files, bool tr
         {
             "Sunfleck.Command" or "System.Windows.Input.ICommand" => "command",
             "Sunfleck.Color" => "color",
+            "Sunfleck.Decimal128" => "decimal",
             "Sunfleck.Thickness" => "thickness",
             "Sunfleck.CornerRadius" => "cornerRadius",
             "Sunfleck.Point" => "point",

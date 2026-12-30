@@ -527,6 +527,10 @@ internal static class LanguageFeatures
         }
         var schema = catalog.Attribute(document, tag, name);
         string? clr = property["clrType"]?.ToString();
+        if (schema?["type"]?.ToString() == "decimal")
+        {
+            return schema["binding"]?.GetValue<bool>() == true && (type == "decimal" || clr?.TrimEnd('?') == "System.Decimal");
+        }
         bool managed = clr is not null || catalog.Index?.Project.Language == "csharp";
         bool numeric = type is "integer" or "number" || clr?.TrimEnd('?') is
             "System.Byte" or "System.SByte" or "System.Int16" or "System.UInt16" or "System.Int32" or "System.UInt32" or
@@ -534,17 +538,17 @@ internal static class LanguageFeatures
         return name switch
         {
             "Command" => type == "command" && CommandSupports(tag, property),
-            "Binding" when tag.Name == "DataTrigger" => type is "integer" or "number" or "string" or "bool" or "enum",
-            "Binding" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type is "integer" or "number" or "string" or "bool" or "enum",
+            "Binding" when tag.Name == "DataTrigger" => type is "integer" or "number" or "decimal" or "string" or "bool" or "enum",
+            "Binding" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type is "integer" or "number" or "decimal" or "string" or "bool" or "enum",
             "RowDepthPath" when tag.Name == "DataGrid" => type == "integer",
             "Path" when tag.Name == "Binding" && tag.Parent?.Name == "MultiBinding" => true,
             "Path" when BindingResolver.RawPath(tag, name) => type is "integer" or "string" or "bool" or "enum",
             "Header" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type == "string",
             "Width" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type is "length" or "integer" or "number" or "string",
-            "CommandParameter" => type is "string" or "bool" or "number" or "integer" or "model" || managed && type != "command",
+            "CommandParameter" => type is "decimal" or "string" or "bool" or "number" or "integer" or "model" || managed && type != "command",
             "SelectedItem" => catalog.CanSelect(document, tag, property, false, out conflict),
             "SelectedValue" => catalog.CanSelectValue(document, tag, property, out conflict),
-            "SelectedValuePath" => type is "integer" or "number" or "bool" or "enum" or "string",
+            "SelectedValuePath" => type is "decimal" or "integer" or "number" or "bool" or "enum" or "string",
             "DataContext" => type == "model" || clr == "System.Object",
             "ItemsSource" => type == "model" && (property["itemModel"] is not null || clr is null or "Sunfleck.PropertyModel"),
             "Background" or "BorderBrush" or "Foreground" => type == "color",
@@ -570,7 +574,7 @@ internal static class LanguageFeatures
                 document.Tags.Any(child => child.Parent == tag && !child.Closing &&
                     (child.Name == tag.Name + ".ContentTemplate" || child.Name == tag.Name + ".ContentTemplateSelector"))
                 => !twoWay && type is "model" or "string",
-            "Text" or "Content" => type is "string" or "bool" or "integer" or "number" ||
+            "Text" or "Content" => type is "decimal" or "string" or "bool" or "integer" or "number" ||
                 managed && type != "command" && (!twoWay || type == "enum"),
             "Value" when schema?["binding"]?.GetValue<bool>() == true =>
                 numeric || type == "bool" &&
@@ -688,7 +692,7 @@ internal static class LanguageFeatures
             }
             if (attribute.Name == "CommandParameter")
             {
-                description += catalog.Localize("\n绑定支持字符串、布尔值、整数、浮点数和模型。", "\nBindings accept strings, booleans, integers, numbers and models.");
+                description += catalog.Localize("\n绑定支持字符串、布尔值、整数、浮点数、十进制数和模型。", "\nBindings accept strings, booleans, integers, numbers, decimals and models.");
             }
         }
         if (schema["dynamicResource"]?.GetValue<bool>() == true)
@@ -988,7 +992,7 @@ internal static class LanguageFeatures
     {
         lower = upper = 0;
         var value = catalog.Attribute(document, tag, "Value");
-        if (value?["minimumFrom"]?.GetValue<string>() is not { } low ||
+        if (value?["type"]?.ToString() == "decimal" || value?["minimumFrom"]?.GetValue<string>() is not { } low ||
             value["maximumFrom"]?.GetValue<string>() is not { } high ||
             catalog.Attribute(document, tag, low) is not { } minimum ||
             catalog.Attribute(document, tag, high) is not { } maximum)
@@ -1137,6 +1141,10 @@ internal static class LanguageFeatures
             // has already reported an earlier error. Keep diagnostics on the attribute.
             if (!document.Theme && catalog.Element(document, tag) is { } element) {
                 var slots = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (!catalog.NativeUnavailable)
+                {
+                    DecimalLiterals.Validate(catalog, element, tag, Add);
+                }
                 foreach (var attribute in tag.Attributes.Where(a => a.Closed && a.Name != "xmlns" && !a.Name.StartsWith("xmlns:", StringComparison.Ordinal))) {
                     var schema = catalog.Attribute(document, tag, attribute.Name);
                     if (schema is null) {

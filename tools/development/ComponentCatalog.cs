@@ -329,6 +329,10 @@ internal sealed partial class LanguageCatalog
         return null;
     }
     internal FleckValidation? ValidateComponents(FleckDocument document) {
+        if (NativeUnavailable)
+        {
+            return null;
+        }
         if (document.Theme || !document.Tags.Any(tag => tag.Name.Contains(':') || tag.Name is "UserControl" or "ControlTemplate" or "ResourceDictionary" || tag.Find("Template") is not null || ComponentElement(tag) is not null)) { return App.ValidateFleck(document.Text); }
         FleckValidation? Validate(IReadOnlyDictionary<string, string> resources)
         {

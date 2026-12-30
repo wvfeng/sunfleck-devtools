@@ -199,8 +199,56 @@ internal static class DevelopmentLanguageTests
             "Explicit template type and component declaration");
     }
 
+    private static void NumericBoxes()
+    {
+        var catalog = new LanguageCatalog();
+        catalog.Add(JsonNode.Parse("""
+            {"version":1,"name":"Measurements","properties":[
+                {"path":"Exact","type":"decimal","writable":true},
+                {"path":"Approximate","type":"number","writable":true}]}
+            """)!.AsObject());
+        const string start = "<Window xmlns='urn:sunfleck:v1' Model='Measurements'><StackPanel><";
+        string[] Complete(string suffix)
+        {
+            var document = new FleckDocument(start + suffix);
+            return Labels(LanguageFeatures.Complete(catalog, document, document.Text.Length));
+        }
+        string[] Diagnostics(string attributes)
+        {
+            var document = new FleckDocument(start + "NumericBox " + attributes + "/></StackPanel></Window>");
+            return Codes(LanguageFeatures.Diagnostics(catalog, document));
+        }
+        Check(Complete("Num").Contains("NumericBox"), "NumericBox child completion");
+        Check(Complete("NumericBox Dis").Contains("DisplayDigits"), "NumericBox option completion");
+        Check(Complete("NumericBox DecimalSeparator='").Contains(","), "NumericBox separator completion");
+        Check(!Complete("TextBox Dis").Contains("DisplayDigits"), "NumericBox polluted the TextBox catalog");
+        var matches = Complete("NumericBox Value='{Binding ");
+        Check(matches.Contains("Exact") && !matches.Contains("Approximate"), "NumericBox completion must preserve decimal type");
+        Check(Diagnostics("Value='{Binding Exact, Mode=TwoWay}' Step='1e-6176' Nullable='true'").Length == 0,
+            "Valid decimal binding and minimum positive decimal128 step");
+        Check(Diagnostics("Text='{Binding Approximate}'").Contains("type_mismatch"), "NumericBox accepted binary floating point");
+        Check(Diagnostics("Value='1' Text='2'").Contains("duplicate_property_alias"), "Value/Text must share one slot");
+        Check(Diagnostics("Minimum='9007199254740993.12345678901234568' Maximum='9007199254740993.12345678901234567'")
+            .Contains("invalid_range"), "Decimal endpoints were rounded before comparison");
+        Check(Diagnostics("Minimum='1.000000000000000000000000000000001' Value='1'")
+            .Contains("value_out_of_range"), "One-sided decimal range lost precision");
+        Check(Diagnostics("Text='1e6144' Step='1e-6176' DisplayDigits='34' DecimalSeparator=','").Length == 0,
+            "Valid decimal128 extremes were narrowed to a CLR numeric type");
+        foreach (var attributes in new[] { "Value='1e6145'", "Text='1e-6177'", "Step='0'", "Step='-0.1'",
+            "Value='12345678901234567890123456789012345'", "DisplayDigits='35'", "DecimalSeparator=';'" })
+        {
+            Check(Diagnostics(attributes).Contains("invalid_property_value"), "Missing NumericBox diagnostic for " + attributes);
+        }
+        var offline = new LanguageCatalog(() => throw new DllNotFoundException());
+        var fragment = new FleckDocument(start + "Num");
+        Check(offline.Errors.Count > 0 && Labels(LanguageFeatures.Complete(offline, fragment, fragment.Text.Length)).Contains("NumericBox"),
+            "Managed declaration fallback failed without a native runtime");
+        _ = LanguageFeatures.Diagnostics(offline, new FleckDocument("<Window xmlns='urn:sunfleck:v1'><NumericBox Value='1'/></Window>"));
+    }
+
     internal static void Run()
     {
+        NumericBoxes();
         ScopedModels();
         DebugInspectorTests.Run();
         var catalog = new LanguageCatalog();

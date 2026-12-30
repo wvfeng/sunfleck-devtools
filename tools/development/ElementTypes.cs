@@ -7,6 +7,36 @@ namespace Sunfleck.Development;
 internal sealed partial class LanguageCatalog
 {
     private Dictionary<string, JsonObject> componentAttributeSources = new(StringComparer.Ordinal);
+    private string RuntimeWarning => Localize("原生 SDK 不可用。已使用托管声明补全，跳过原生校验。",
+        "Native SDK unavailable. Using managed declarations for completion and skipping native validation.");
+
+    internal static bool MissingRuntime(Exception error) =>
+        error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException;
+
+    // A missing platform binary must not prevent the LSP from initializing.
+    // Retain the SDK declarations even when layout and literal rules are unavailable.
+    private static JsonObject ManagedSchema()
+    {
+        var controls = new JsonArray();
+        var documents = new JsonArray();
+        var templates = new JsonArray();
+        foreach (var type in BuiltInElementTypes.All)
+        {
+            var attributes = new JsonArray();
+            foreach (var property in type.Properties)
+            {
+                attributes.Add(new JsonObject { ["name"] = property.Name, ["type"] = property.Kind });
+            }
+            var target = type.Group switch { "Document" => documents, "Theme" => templates, _ => controls };
+            target.Add(new JsonObject { ["name"] = type.Name, ["attributes"] = attributes });
+        }
+        return new JsonObject
+        {
+            ["elements"] = controls, ["documents"] = documents,
+            ["templateElements"] = new JsonObject { ["elements"] = templates, ["names"] = new JsonArray() }
+        };
+    }
+
     private IEnumerable<JsonObject> BuiltInElements() => Schema["elements"]!.AsArray().OfType<JsonObject>()
         .Concat(Schema["documents"]!.AsArray().OfType<JsonObject>())
         .Concat(Schema["templateElements"]!["elements"]!.AsArray().OfType<JsonObject>());

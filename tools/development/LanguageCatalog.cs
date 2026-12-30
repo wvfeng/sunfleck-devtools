@@ -18,18 +18,33 @@ internal sealed partial class LanguageCatalog
     private string[] modelFiles = [];
     internal List<string> Errors { get; } = [];
 
-    internal LanguageCatalog()
+    internal bool NativeUnavailable { get; }
+
+    internal LanguageCatalog() : this(App.GetFleckSchema) { }
+
+    internal LanguageCatalog(Func<string> readSchema)
     {
-        Schema = JsonNode.Parse(App.GetFleckSchema())!.AsObject();
+        try
+        {
+            Schema = JsonNode.Parse(readSchema())!.AsObject();
+        }
+        catch (Exception error) when (MissingRuntime(error))
+        {
+            NativeUnavailable = true;
+            Schema = ManagedSchema();
+            Errors.Add(RuntimeWarning);
+        }
         elements = Schema["elements"]!.AsArray().ToDictionary(node => node!["name"]!.GetValue<string>(), node => node!.AsObject(), StringComparer.Ordinal);
         documents = Schema["documents"]!.AsArray().ToDictionary(node => node!["name"]!.GetValue<string>(), node => node!.AsObject(), StringComparer.Ordinal);
         AttachBuiltInTypes();
+        AddNumericBox();
     }
 
     // A query view shares the configured catalog; runtime overlays never mutate it.
     private LanguageCatalog(LanguageCatalog basis, IReadOnlyDictionary<string, JsonObject?> runtime)
     {
         Schema = basis.Schema;
+        NativeUnavailable = basis.NativeUnavailable;
         elements = basis.elements;
         componentSources = basis.componentSources; componentTypes = basis.componentTypes; componentManifests = basis.componentManifests;
         componentAttributeSources = basis.componentAttributeSources;
@@ -417,7 +432,8 @@ internal sealed partial class LanguageCatalog
         if (AnimationChild(parent.Name) is { } child) { return [child]; }
         var drawing = DrawingChildren(parent.Name);
         if (drawing.Length > 0) { return drawing; }
-        var children = Element(document, parent)?["children"]?.AsArray().Select(node => node!.GetValue<string>()).ToArray() ?? [];
+        var children = Element(document, parent)?["children"]?.AsArray().Select(node => node!.GetValue<string>()).ToArray()
+            ?? (NativeUnavailable && !document.Theme ? elements.Keys.ToArray() : []);
         IEnumerable<string> result = children;
         if (children.Contains("ItemsControl") && IsItemsTemplate(parent))
         {
@@ -489,6 +505,10 @@ internal sealed partial class LanguageCatalog
         MergedContracts.Clear();
         ambiguous.Clear();
         Errors.Clear();
+        if (NativeUnavailable)
+        {
+            Errors.Add(RuntimeWarning);
+        }
         foreach (string file in modelFiles)
         {
             try
@@ -550,7 +570,7 @@ internal sealed partial class LanguageCatalog
         {
             throw new InvalidDataException("Each model requires a name and a properties array.");
         }
-        static bool ValidKind(string? kind) => kind is "string" or "bool" or "integer" or "number" or "command" or "model" or
+        static bool ValidKind(string? kind) => kind is "string" or "bool" or "integer" or "number" or "decimal" or "command" or "model" or
             "color" or "thickness" or "cornerRadius" or "point" or "size" or "matrix" or "length" or "enum";
         var paths = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in properties)

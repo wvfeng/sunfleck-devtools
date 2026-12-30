@@ -273,6 +273,7 @@ internal static class BindingResolver
         "int" or "short" or "long" or "unsigned" or "unsigned int" or "long long" or
             "int16_t" or "int32_t" or "int64_t" or "uint16_t" or "uint32_t" or "uint64_t" => "integer",
         "float" or "double" => "number",
+        "ui_decimal" or "decimal" or "sunfleck::decimal" or "std::optional<sunfleck::decimal>" => "decimal",
         "std::string" or "std::string_view" => "string",
         "ui_color" => "color", "ui_model" or "ui_model*" => "model",
         "ui_text_alignment" or "ui_visibility" or "ui_font_weight" => "enum",
@@ -525,7 +526,7 @@ internal sealed partial class LanguageCatalog
         {
             return true;
         }
-        // The ABI alone cannot distinguish a Guid from decimal, or two enums.
+        // The ABI alone cannot distinguish a Guid from a date, or two enums.
         if (selected is not null && source?["itemModel"]?.ToString() is { } item)
         {
             if (item == "System.Object" || selected.TrimEnd('?') == item.TrimEnd('?') ||

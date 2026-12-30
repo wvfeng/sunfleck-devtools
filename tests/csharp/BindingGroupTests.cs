@@ -117,6 +117,10 @@ internal static class BindingGroupTests
         });
         group.BeginEdit();
         group.BeginEdit();
+        Edit(start, "1E-29");
+        Edit(end, "6");
+        Check(!group.CommitEdit() && range.Start == 1m && range.End == 10 &&
+            start.Text == "1E-29" && group.IsDirty, "An inexact decimal partially committed a binding group");
         Edit(start, "4.25");
         Edit(end, "bad");
         Edit(memo, "now");

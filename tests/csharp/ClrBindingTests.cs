@@ -76,9 +76,65 @@ internal static class ClrBindingTests
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
             VerifyBindings();
+            VerifyDecimalTemplate();
             VerifyRelease();
         }
         finally { CultureInfo.CurrentCulture = previous; }
+    }
+
+    private static void VerifyDecimalTemplate()
+    {
+        using var app = new App(Renderer.Software, headless: true);
+        var row = new Invoice { Price = 1.234m };
+        using var model = app.LoadFleck("""
+            <Window xmlns="urn:sunfleck:v1" Width="400" Height="200">
+              <DataGrid Id="grid" ItemsSource="{Binding Rows}">
+                <DataGrid.Columns>
+                  <DataGridTemplateColumn Header="Value" Binding="{Binding Price}">
+                    <DataGridTemplateColumn.CellTemplate>
+                      <DataTemplate><TextBlock Text="{Binding Price, StringFormat='{0:N2}'}"/></DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                    <DataGridTemplateColumn.CellEditingTemplate>
+                      <DataTemplate><TextBox Text="{Binding Price, Mode=TwoWay}"/></DataTemplate>
+                    </DataGridTemplateColumn.CellEditingTemplate>
+                  </DataGridTemplateColumn>
+                </DataGrid.Columns>
+              </DataGrid>
+            </Window>
+            """, new { Rows = new[] { row } });
+        app.OpenWindow();
+        var host = new HostedSurface(app);
+        host.Focus(true);
+        app.Poll();
+        Node Row() => app.FindFleckNode("grid").GetChild(TreeKind.Visual, 0);
+        void Edit(string text)
+        {
+            var input = host.ReadText() ?? throw new InvalidOperationException("Cell editor is inactive.");
+            Check(host.UpdateText(input.Session, input.Revision, text, (uint)text.Length, (uint)text.Length) == Result.Ok,
+                "Decimal cell text was rejected");
+            app.Poll();
+        }
+        Check(Row().GetChild(TreeKind.Visual, 0).GetChild(TreeKind.Visual, 0).Text == "1,23",
+            "Localized cell formatting failed");
+        var cell = Row().BeginCellEdit(0);
+        Check(cell.Text == "1,234", "Editing used the rounded display value");
+        Edit("9,25");
+        cell.FinishCellEdit(false);
+        app.Poll();
+        Check(row.Price == 1.234m, "Cancelling a decimal cell overwrote the original value");
+        cell = Row().BeginCellEdit(0);
+        Edit("1E-29");
+        try
+        {
+            cell.FinishCellEdit(true);
+            throw new InvalidOperationException("An inexact decimal edit was committed");
+        }
+        catch (SunfleckException error) when (error.Result == Result.InvalidArgument) { }
+        Check(cell.Text == "1E-29" && row.Price == 1.234m, "A failed decimal edit lost its draft or source");
+        Edit("12345678901234567890,875");
+        cell.FinishCellEdit(true);
+        app.Poll();
+        Check(row.Price == 12345678901234567890.875m, "Decimal template editor lost precision");
     }
 
     private static void VerifyRelease()
@@ -143,6 +199,20 @@ internal static class ClrBindingTests
         Edit("price", "bad");
         Check(Find("price").GetValidation(PropertyTarget.Text).Code == "invalid_source_value" &&
             model.Price == 123m && Find("price").Text == "bad", "Invalid input escaped validation");
+        foreach (var invalid in new[] { "1E-29", "-6e-29", "79228162514264337593543950335,1",
+            "1,12345678901234567890123456789", "1234567890123456789012345678901234", "NaN" })
+        {
+            Edit("price", invalid);
+            Check(model.Price == 123m && Find("price").Text == invalid &&
+                Find("price").GetValidation(PropertyTarget.Text).Code == "invalid_source_value",
+                $"Inexact decimal draft was accepted or lost: {invalid}");
+        }
+        Edit("price", "1000e-31");
+        Check(model.Price == 1e-28m, "Trailing zeros in an exact decimal exponent were rejected");
+        Edit("price", "0,10000000000000000000000000000000000");
+        Check(model.Price == 0.1m, "Insignificant zeros were treated as precision loss");
+        Edit("price", (-12345.625m).ToString("N3"));
+        Check(model.Price == -12345.625m, "A grouped decimal did not round-trip in the UI culture");
         Edit("price", "12345678901234567890,875");
         Check(model.Price == 12345678901234567890.875m && Find("price").GetValidation(PropertyTarget.Text).Status == Result.Ok &&
             Find("mirror").Text == "Total 12345678901234567890,875", "Precision, validation recovery or peer refresh");
