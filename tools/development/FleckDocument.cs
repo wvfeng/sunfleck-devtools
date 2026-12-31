@@ -125,7 +125,8 @@ internal sealed partial class FleckDocument(string text)
         attribute == "ItemModel" && IsCollection(tag.Name);
 
     internal static bool IsCollection(string name) =>
-        name is "ItemsControl" or "ListView" or "TabView" or "MenuBar" or "ToolBar" or "NavigationView" or "TreeItem" or "ComboBox" or "TreeView" or "DataGrid";
+        name is "ItemsControl" or "ListView" or "TabView" or "MenuBar" or "ToolBar" or "NavigationView" or
+            "TreeItem" or "TreeViewItem" or "ComboBox" or "TreeView" or "DataGrid";
 
     internal IEnumerable<(Attribute Attribute, string? Model)> Models()
     {

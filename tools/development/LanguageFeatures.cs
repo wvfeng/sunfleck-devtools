@@ -283,7 +283,7 @@ internal static class LanguageFeatures
 
                 return items;
             }
-            if (tag.Name is "Trigger" or "Condition" && attribute.Name == "Property") {
+            if (tag.Name is "Trigger" or "Condition" && !DataCondition(tag) && attribute.Name == "Property") {
                 foreach (var property in catalog.TriggerSources(tag)) {
                     var name = property["name"]!.GetValue<string>();
                     if (name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))
@@ -522,6 +522,9 @@ internal static class LanguageFeatures
         }
     }
 
+    private static bool DataCondition(FleckDocument.Tag tag) =>
+        tag.Name == "DataTrigger" || tag.Name == "Condition" && tag.Parent?.Name == "MultiDataTrigger.Conditions";
+
     private static bool Compatible(LanguageCatalog catalog, FleckDocument document, BindingTarget binding,
         JsonObject property, out (string Item, string Selected)? conflict)
     {
@@ -560,7 +563,7 @@ internal static class LanguageFeatures
         return name switch
         {
             "Command" => type == "command" && CommandSupports(tag, property),
-            "Binding" when tag.Name == "DataTrigger" => type is "integer" or "number" or "decimal" or "string" or "bool" or "enum",
+            "Binding" when DataCondition(tag) => type is "integer" or "number" or "decimal" or "string" or "bool" or "enum",
             "Binding" when tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" => type is "integer" or "number" or "decimal" or "string" or "bool" or "enum",
             "RowDepthPath" when tag.Name == "DataGrid" => type == "integer",
             "Path" when tag.Name == "Binding" && tag.Parent?.Name == "MultiBinding" => true,
@@ -766,19 +769,39 @@ internal static class LanguageFeatures
     private static IEnumerable<ResourceKey> ResourceKeys(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag use, string attribute, string? documentUri)
     {
         bool style = attribute is "Style" or "ItemContainerStyle" || use.Name == "Style" && attribute == "BasedOn";
-        string? target = attribute == "Style" ? use.Name.Split(':')[^1] : use.Find("TargetType")?.Value;
+        // Style identity is the expanded type name. Prefixes in a dictionary
+        // and its consumer need not match, and two namespaces may share a name.
+        static (string Namespace, string Name) TypeKey(FleckDocument.Tag tag, string name) =>
+            LanguageCatalog.ComponentKey(tag, name) ?? ("urn:sunfleck:v1", name);
+        var target = TypeKey(use, attribute == "Style" ? use.Name : use.Find("TargetType")?.Value ?? "");
+        string? legacy = null;
         if (attribute == "ItemContainerStyle" || attribute == "Style" && use.Name == "StyleCase")
         {
             var host = use.Name == "StyleCase" ? use.Parent?.Parent : use;
-            target = host?.Name.Split(':')[^1] switch
+            string itemType = host?.Name.Split(':')[^1] switch
             {
                 "ItemsControl" => "TextBlock",
-                "TreeView" => "TreeItem",
+                "TreeView" => "TreeViewItem",
+                "ComboBox" => "ComboBoxItem",
+                "ListView" => "ListViewItem",
                 "DataGrid" => "DataGridRow",
                 "TabView" or "NavigationView" => "TabItem",
                 "MenuBar" or "ToolBar" => "ContentPresenter",
                 _ => "ListItem"
             };
+            target = ("urn:sunfleck:v1", itemType);
+            legacy = itemType switch
+            {
+                "TreeViewItem" => "TreeItem",
+                "ComboBoxItem" or "ListViewItem" => "ListItem",
+                _ => null
+            };
+        }
+        bool MatchesTarget(FleckDocument.Tag entry)
+        {
+            if (entry.Find("TargetType") is not { } type) { return false; }
+            var actual = TypeKey(entry, type.Value);
+            return actual == target || legacy is not null && actual == ("urn:sunfleck:v1", legacy);
         }
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -825,7 +848,7 @@ internal static class LanguageFeatures
                         continue;
                     }
 
-                    if (!style || target == entry.Find("TargetType")?.Value)
+                    if (!style || MatchesTarget(entry))
                     {
                         yield return new(file,key,uri);
                     }
@@ -1181,7 +1204,7 @@ internal static class LanguageFeatures
                                 $"{slots[slot]} and {attribute.Name} share a value. Set only one."));
                         continue;
                     }
-                    if (tag.Name == "DataTrigger" && attribute.Name == "Binding" && Binding(attribute) is not null)
+                    if (DataCondition(tag) && attribute.Name == "Binding" && Binding(attribute) is not null)
                     {
                         continue;
                     }
@@ -1406,7 +1429,7 @@ internal static class LanguageFeatures
 
                 var target = Target(catalog, document, tag, attribute.Name, parts);
                 var targetSchema = catalog.Attribute(document, target.Host, target.Name);
-                if (targetSchema?["binding"]?.GetValue<bool>() == false && !BindingResolver.RawPath(tag, attribute.Name) && tag.Name != "DataTrigger")
+                if (targetSchema?["binding"]?.GetValue<bool>() == false && !BindingResolver.RawPath(tag, attribute.Name) && !DataCondition(tag))
                 {
                     continue;
                 }

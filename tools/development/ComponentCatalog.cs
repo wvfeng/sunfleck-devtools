@@ -194,7 +194,7 @@ internal sealed partial class LanguageCatalog
         // Component hosts use the same visual-node attributes, including their
         // binding capabilities and declaration locations in the selected SDK.
         var host = elements["Panel"]["attributes"]!.AsArray();
-        foreach (var name in new[] { "Id", "DataContext", "Template", "IsEnabled", "Visibility", "IsHitTestVisible", "IsFocusScope", "TabIndex", "IsTabStop", "FontFamily", "FontSize", "FontWeight", "FontStyle", "FontStretch", "Foreground", "TextAlignment", "TextWrapping", "TextTrimming", "LineHeight", "TextDecorations", "FlowDirection", "Height", "Width", "MinWidth", "MaxWidth", "MinHeight", "MaxHeight", "Margin", "HorizontalAlignment", "VerticalAlignment", "Weight", "Dock",
+        foreach (var name in new[] { "Id", "DataContext", "Template", "Style", "IsEnabled", "Visibility", "IsHitTestVisible", "IsFocusScope", "TabIndex", "IsTabStop", "FontFamily", "FontSize", "FontWeight", "FontStyle", "FontStretch", "Foreground", "TextAlignment", "TextWrapping", "TextTrimming", "LineHeight", "TextDecorations", "FlowDirection", "Height", "Width", "MinWidth", "MaxWidth", "MinHeight", "MaxHeight", "Margin", "HorizontalAlignment", "VerticalAlignment", "Weight", "Dock",
             "Grid.Row", "Grid.Column", "Grid.RowSpan", "Grid.ColumnSpan", "Panel.ZIndex", "Canvas.Left", "Canvas.Top" }) {
             if (name is not ("DataContext" or "Template")) {
                 result.Add(host.OfType<JsonObject>().Single(a => a["name"]!.GetValue<string>() == name).DeepClone());

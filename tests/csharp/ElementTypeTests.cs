@@ -7,8 +7,76 @@ using Sunfleck.Elements;
 internal static class ElementTypeTests
 {
     private static void Check(bool condition, string message) { if (!condition) { throw new InvalidOperationException(message); } }
+    private static void TemplateLanguage(LanguageCatalog catalog)
+    {
+        string[] Labels(string prefix)
+        {
+            var page = new FleckDocument(prefix);
+            return LanguageFeatures.Complete(catalog, page, prefix.Length)
+                .Select(item => item!["label"]!.GetValue<string>()).ToArray();
+        }
+        foreach (var host in new[] { "ItemsControl", "ComboBox", "TreeView", "DataGrid", "Button" })
+        {
+            var page = new FleckDocument($"<ControlTemplate xmlns='urn:sunfleck:v1' Class='Example.Frame' Namespace='urn:test' TargetType='{host}'>" +
+                "<Border><ItemsPresenter/></Border></ControlTemplate>");
+            var slots = catalog.Children(page, page.Tags.First(tag => tag.Name == "Border"));
+            Check(slots.Contains("ItemsPresenter") == (host != "Button"), host + " template slots");
+            if (host != "Button")
+            {
+                var issues = LanguageFeatures.Diagnostics(catalog, page);
+                Check(issues.Count == 0, host + " ItemsPresenter diagnostics: " + issues);
+            }
+        }
+        const string styles = """
+            <Window xmlns="urn:sunfleck:v1" xmlns:a="urn:first" xmlns:b="urn:second" xmlns:c="urn:first">
+              <Window.Resources>
+                <Style Key="Choice" TargetType="ComboBoxItem"/>
+                <Style Key="Row" TargetType="ListViewItem"/>
+                <Style Key="Branch" TargetType="TreeViewItem"/>
+                <Style Key="Legacy" TargetType="ListItem"/>
+                <Style Key="LegacyTree" TargetType="TreeItem"/>
+                <Style Key="SameNamespace" TargetType="a:Card"/>
+                <Style Key="DifferentNamespace" TargetType="b:Card"/>
+              </Window.Resources>
+            """;
+        foreach (var (host, expected, legacy) in new[]
+        {
+            ("ComboBox", "Choice", "Legacy"), ("ListView", "Row", "Legacy"), ("TreeView", "Branch", "LegacyTree")
+        })
+        {
+            var keys = Labels(styles + "<" + host + " ItemContainerStyle='{StaticResource ");
+            Check(keys.Length == 2 && keys.Contains(expected) && keys.Contains(legacy), host + " item container styles");
+        }
+        Check(Labels(styles + "<c:Card Style='{StaticResource ").SequenceEqual(["SameNamespace"]),
+            "Component styles must match the namespace and type, independent of prefix.");
+        Check(FleckDocument.IsCollection("TreeViewItem"), "TreeViewItem can declare an item model.");
+
+        catalog.Add(JsonNode.Parse("""
+            {"version":1,"name":"TriggerModel","properties":[
+              {"path":"Enabled","type":"bool","writable":false},
+              {"path":"Count","type":"integer","writable":false}]}
+            """)!.AsObject());
+        const string prefix = "<Window xmlns='urn:sunfleck:v1' Model='TriggerModel'><Window.Resources><Style Key='Action' TargetType='Button'><Style.Triggers>";
+        Check(Labels(prefix + "<Multi").Contains("MultiDataTrigger"), "Missing data trigger completion.");
+        const string condition = prefix + "<MultiDataTrigger><MultiDataTrigger.Conditions><Condition ";
+        var properties = Labels(condition);
+        Check(properties.Contains("Binding") && !properties.Contains("Property"), "Data condition requires Binding.");
+        var states = Labels(condition.Replace("MultiDataTrigger", "MultiTrigger"));
+        Check(states.Contains("Property") && !states.Contains("Binding"), "State condition requires Property.");
+        var triggers = new FleckDocument(condition + "Binding='{Binding Enabled}' Value='true'/>" +
+            "<Condition Binding='{Binding Count}' Value='3'/></MultiDataTrigger.Conditions>" +
+            "<Setter Property='Opacity' Value='0.5'/></MultiDataTrigger></Style.Triggers></Style>" +
+            "</Window.Resources><Button Style='Action'/></Window>");
+        var diagnostics = LanguageFeatures.Diagnostics(catalog, triggers);
+        Check(diagnostics.Count == 0, "MultiDataTrigger diagnostics: " + diagnostics);
+        var missing = new FleckDocument(triggers.Text.Replace("{Binding Count}", "{Binding Missing}"));
+        Check(LanguageFeatures.Diagnostics(catalog, missing).Any(issue => issue?["code"]?.ToString() == "path_missing"),
+            "A data condition must validate its model path.");
+    }
+
     internal static void Run()
     {
+        TemplateLanguage(new LanguageCatalog());
         var catalog = new LanguageCatalog();
         ControlContractTests.Run();
         const string dictionaryPrefix = "<Window xmlns='urn:sunfleck:v1'><Window.Resources><ResourceDictionary Source='sunfleck:";
@@ -51,7 +119,6 @@ internal static class ElementTypeTests
               </StackPanel>
             </Window>
             """);
-        const string itemsFace = "<ControlTemplate xmlns='urn:sunfleck:v1' Class='Example.Frame' Namespace='urn:test' TargetType='ItemsControl'><Border><ItemsPresenter/></Border></ControlTemplate>";
         foreach (string owner in new[] { "ComboBox", "TabView", "NavigationView", "MenuBar", "ToolBar" })
         {
             string? selection = owner switch
@@ -73,14 +140,6 @@ internal static class ElementTypeTests
             var issues = LanguageFeatures.Diagnostics(catalog, page);
             Check(issues.Count == 0, owner + " template diagnostics " + issues.ToJsonString());
         }
-        var faceDoc = new FleckDocument(itemsFace);
-        Check(catalog.Children(faceDoc, faceDoc.Tags.First(tag => tag.Name == "Border")).Contains("ItemsPresenter"),
-            "ItemsControl templates expose the items slot");
-        var faceErrors = LanguageFeatures.Diagnostics(catalog, faceDoc);
-        Check(faceErrors.Count == 0, "ItemsPresenter diagnostics " + faceErrors.ToJsonString());
-        var actionDoc = new FleckDocument(itemsFace.Replace("ItemsControl", "Button"));
-        Check(!catalog.Children(actionDoc, actionDoc.Tags.First(tag => tag.Name == "Border")).Contains("ItemsPresenter"),
-            "ItemsPresenter is specific to ItemsControl");
         var panels = new FleckDocument("""
             <Window xmlns="urn:sunfleck:v1"><StackPanel>
               <ItemsControl><ItemsControl.ItemsPanel><WrapPanel/></ItemsControl.ItemsPanel></ItemsControl>
@@ -551,6 +610,7 @@ internal static class ElementTypeTests
             var invalidRatio = new FleckDocument(document.Text.Replace("0.1000000000000000000000000002", "1.2.3"));
             Check(catalog.ValidateComponents(invalidRatio) is not null, "Generated decimal property accepted malformed text");
             Check(catalog.Attribute(document, card, "Score")?["defaultMode"]?.GetValue<string>() == "TwoWay", "Code-only property metadata before build");
+            Check(catalog.Attribute(document, card, "Style") is not null, "Custom components accept Style.");
             Check(catalog.Attribute(document, card, "Offset")?["type"]?.GetValue<string>() == "point", "Typed component metadata before build");
             Check(catalog.Attribute(document, card, "Offset")?["animatable"]?.GetValue<bool>() == true &&
                 catalog.Attribute(document, card, "Offset")?["twoWay"]?.GetValue<bool>() == false &&

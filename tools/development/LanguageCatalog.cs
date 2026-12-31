@@ -59,8 +59,14 @@ internal sealed partial class LanguageCatalog
 
     internal IEnumerable<JsonObject> TriggerSources(FleckDocument.Tag tag) {
         for (var owner = tag.Parent; owner is not null; owner = owner.Parent) {
-            if (owner.Name == "Style" && owner.Find("TargetType") is { } type &&
-                elements.TryGetValue(type.Value == "DataGridRow" ? "ListItem" : type.Value, out var element))
+            if (owner.Name != "Style" || owner.Find("TargetType") is not { } type) { continue; }
+            var key = ComponentKey(owner, type.Value) switch
+            {
+                ("urn:sunfleck:v1", var name) => name,
+                _ when ComponentElement(owner, type.Value) is not null => "Panel",
+                _ => type.Value
+            };
+            if (elements.TryGetValue(key == "DataGridRow" ? "ListItem" : key, out var element))
             {
                 return element["attributes"]!.AsArray().OfType<JsonObject>().Where(p => p["triggerSource"]?.GetValue<bool>() == true);
             }
@@ -204,12 +210,13 @@ internal sealed partial class LanguageCatalog
         }
         if (tag.Parent is { } styleOwner && Schema["styleObjects"] is JsonObject styles)
         {
-            if (styleOwner.Name == "Style" && name == "Style.Triggers" || styleOwner.Name == "MultiTrigger" && name == "MultiTrigger.Conditions")
+            if (styleOwner.Name == "Style" && name == "Style.Triggers" ||
+                styleOwner.Name is "MultiTrigger" or "MultiDataTrigger" && name == styleOwner.Name + ".Conditions")
             {
                 return new JsonObject { ["name"] = name };
             }
 
-            if (styleOwner.Name is "Style" or "Style.Triggers" && name is "Trigger" or "MultiTrigger" or "DataTrigger")
+            if (styleOwner.Name is "Style" or "Style.Triggers" && name is "Trigger" or "MultiTrigger" or "DataTrigger" or "MultiDataTrigger")
             {
                 return styles[name]?.AsObject();
             }
@@ -236,6 +243,15 @@ internal sealed partial class LanguageCatalog
 
             if (StyleChild(styleOwner.Name) == name)
             {
+                if (name == "Condition" && styles[name] is JsonObject condition)
+                {
+                    // A data condition reads a binding. A property condition
+                    // can only inspect the styled element's own state.
+                    string excluded = styleOwner.Name == "MultiDataTrigger.Conditions" ? "Property" : "Binding";
+                    var attributes = condition["attributes"]!.AsArray().Where(a => a?["name"]?.ToString() != excluded)
+                        .Select(a => a!.DeepClone()).ToArray();
+                    return new JsonObject { ["name"] = name, ["attributes"] = new JsonArray(attributes) };
+                }
                 return styles[name]?.AsObject();
             }
         }
@@ -249,8 +265,8 @@ internal sealed partial class LanguageCatalog
     private static string? StyleChild(string parent) => parent switch
     {
         "Window.Resources" or "UserControl.Resources" or "ControlTemplate.Resources" => "Style",
-        "Style" or "Trigger" or "MultiTrigger" or "DataTrigger" => "Setter",
-        "MultiTrigger.Conditions" => "Condition",
+        "Style" or "Trigger" or "MultiTrigger" or "DataTrigger" or "MultiDataTrigger" => "Setter",
+        "MultiTrigger.Conditions" or "MultiDataTrigger.Conditions" => "Condition",
         _ => null
     };
 
@@ -292,7 +308,7 @@ internal sealed partial class LanguageCatalog
             {
                 var colon = target.Value.IndexOf(':');
                 var prefix = colon < 0 ? "" : target.Value[..colon];
-                return target.Value[(colon + 1)..] == "ItemsControl" &&
+                return target.Value[(colon + 1)..] is "ItemsControl" or "ComboBox" or "TreeView" or "DataGrid" &&
                        Namespaces(current).TryGetValue(prefix, out var ns) && ns == "urn:sunfleck:v1";
             }
         }
@@ -404,19 +420,16 @@ internal sealed partial class LanguageCatalog
             return ["ResourceDictionary"];
         }
 
-        if (parent.Name == "Style")
+        if (parent.Name is "Style" or "Style.Triggers")
         {
-            return ["Setter", "Style.Triggers", "Trigger", "MultiTrigger", "DataTrigger"];
+            string[] triggers = ["Trigger", "MultiTrigger", "DataTrigger", "MultiDataTrigger"];
+            var supported = triggers.Where(name => Schema["styleObjects"]?[name] is not null);
+            return parent.Name == "Style" ? supported.Prepend("Style.Triggers").Prepend("Setter") : supported;
         }
 
-        if (parent.Name == "Style.Triggers")
+        if (parent.Name is "MultiTrigger" or "MultiDataTrigger")
         {
-            return ["Trigger", "MultiTrigger", "DataTrigger"];
-        }
-
-        if (parent.Name == "MultiTrigger")
-        {
-            return ["MultiTrigger.Conditions", "Setter"];
+            return [parent.Name + ".Conditions", "Setter"];
         }
 
         if (StyleChild(parent.Name) is { } styleChild)
