@@ -36,7 +36,7 @@ internal sealed class BindingGroups
             }
             foreach (var attribute in tag.Attributes)
             {
-                if (tag.Name == "PriorityBinding" && attribute.Name == "BindingGroupName")
+                if (tag.Name is "PriorityBinding" or "MultiBinding" && attribute.Name == "BindingGroupName")
                 {
                     uses.Add(new Site(tag, attribute.Value, attribute.ValueStart));
                     continue;

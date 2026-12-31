@@ -104,7 +104,7 @@ function renderProperties(node) {
         if (Object.hasOwn(binding, 'bindingGroupName')) {
             rows.push({ name: 'BindingGroupName', value: binding.bindingGroupName || t('未命名', 'Unnamed') });
         }
-        if (binding.mode !== undefined) rows.push({ name: 'Mode', value: ['OneWay', 'OneTime', 'TwoWay', 'Default'][binding.mode] ?? binding.mode });
+        if (binding.mode !== undefined) rows.push({ name: 'Mode', value: ['OneWay', 'OneTime', 'TwoWay', 'Default', 'OneWayToSource'][binding.mode] ?? binding.mode });
         if (binding.trigger !== undefined) rows.push({ name: 'UpdateSourceTrigger', value: ['PropertyChanged', 'LostFocus', 'Explicit'][binding.trigger] ?? binding.trigger });
         if (binding.pending) rows.push({ name: t('等待写回', 'Pending update'), value: true });
         table(priority ? 'PriorityBinding' : t('绑定', 'Binding'), rows);

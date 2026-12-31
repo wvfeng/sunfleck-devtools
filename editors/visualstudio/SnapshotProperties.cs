@@ -175,7 +175,7 @@ internal sealed class SnapshotProperties : DockPanel
                 {
                     rows.Add(new Row("  Mode", new JValue(mode.ToString() switch
                     {
-                        "0" => "OneWay", "1" => "OneTime", "2" => "TwoWay", "3" => "Default", var value => value
+                        "0" => "OneWay", "1" => "OneTime", "2" => "TwoWay", "3" => "Default", "4" => "OneWayToSource", var value => value
                     })));
                 }
                 if (binding["trigger"] is { } trigger)

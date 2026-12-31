@@ -246,6 +246,36 @@ internal static class DevelopmentLanguageTests
         _ = LanguageFeatures.Diagnostics(offline, new FleckDocument("<Window xmlns='urn:sunfleck:v1'><NumericBox Value='1'/></Window>"));
     }
 
+    private static void ReverseBindings(LanguageCatalog catalog)
+    {
+        const string opening = "<Window xmlns='urn:sunfleck:v1' Model='TestModel'><StackPanel>" +
+            "<StackPanel.BindingGroup><BindingGroup Name='Edit'/></StackPanel.BindingGroup>";
+        string[] Suggestions(string fragment)
+        {
+            var doc = new FleckDocument(opening + fragment);
+            return Labels(LanguageFeatures.Complete(catalog, doc, doc.Text.Length));
+        }
+        Check(Suggestions("<TextBox Text='{Binding Name, Mode=One").Contains("OneWayToSource"),
+            "Editable properties should offer OneWayToSource.");
+        Check(!Suggestions("<TextBlock Text='{Binding Name, Mode=One").Contains("OneWayToSource"),
+            "Display properties cannot write to the source.");
+        Check(!Suggestions("<TextBox><TextBox.Text><PriorityBinding><Binding Path='Name' Mode='One").Contains("OneWayToSource"),
+            "Priority candidates must be readable.");
+        const string multi = "<TextBox><TextBox.Text><MultiBinding Converter='Pair' ";
+        Check(Suggestions(multi + "Mode='T").Contains("TwoWay") &&
+              Suggestions(multi + "BindingGroupName='E").Contains("Edit") &&
+              Suggestions(multi + "UpdateSourceTrigger='Ex").Contains("Explicit"), "MultiBinding options missing.");
+        Check(!Suggestions(multi + "Mode='TwoWay'><Binding Path='R").Contains("ReadOnly"),
+            "A reverse converter needs writable inputs.");
+        Check(Suggestions(multi + "><Binding Path='R").Contains("ReadOnly"),
+            "A display converter accepts read-only inputs.");
+        var page = new FleckDocument(opening + "<TextBox Text='{Binding ReadOnly, Mode=OneWayToSource}'/>" +
+            multi + "Mode='TwoWay' BindingGroupName='Edit'><Binding Path='Name'/><Binding Path='ReadOnly'/>" +
+            "</MultiBinding></TextBox.Text></TextBox></StackPanel></Window>");
+        var issues = LanguageFeatures.Diagnostics(catalog, page);
+        Check(issues.Count == 2 && Codes(issues).All(code => code == "read_only"), "Reverse bindings: " + issues);
+    }
+
     internal static void Run()
     {
         NumericBoxes();
@@ -253,6 +283,7 @@ internal static class DevelopmentLanguageTests
         DebugInspectorTests.Run();
         var catalog = new LanguageCatalog();
         catalog.Add(Model());
+        ReverseBindings(catalog);
         void Completes(string text, string expected)
         {
             var document = new FleckDocument(text);

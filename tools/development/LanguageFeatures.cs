@@ -129,31 +129,57 @@ internal static class LanguageFeatures
             ["textEdit"] = new JsonObject { ["range"] = document.Range(start, end), ["newText"] = insert ?? label }
         };
 
-    // Only the leaf has to match the target type and be writable in TwoWay mode.
+    // Only the leaf needs to match the target type and accept writes.
     private static bool CanTraverse(JsonNode property) =>
         property["traversable"]?.GetValue<bool>() ?? (property["type"]?.ToString() == "model");
 
-    private readonly record struct BindingTarget(FleckDocument.Tag Host, string Name, bool TwoWay, bool Converted);
-    private static readonly string[] BindingModes = ["Default", "OneWay", "OneTime", "TwoWay"];
+    private readonly record struct BindingTarget(FleckDocument.Tag Host, string Name, bool WritesSource, bool Converted);
+    private static readonly string[] LegacyBindingModes = ["Default", "OneWay", "OneTime", "TwoWay"];
     private static readonly string[] BindingTriggers = ["PropertyChanged", "LostFocus", "Explicit"];
 
-    // A PriorityBinding child writes to its enclosing property. MultiBinding
-    // inputs are read by a converter, so they retain their own Path contract.
+    private static IEnumerable<string> BindingOptions(LanguageCatalog catalog, FleckDocument document,
+        FleckDocument.Tag tag, string name, string option, bool priority = false)
+    {
+        var target = catalog.Attribute(document, tag, name);
+        bool editable = target?["twoWay"]?.GetValue<bool>() == true;
+        var values = option == "Mode"
+            ? catalog.Schema["binding"]?["modes"]?.AsArray().Select(item => item!.GetValue<string>()) ?? LegacyBindingModes
+            : BindingTriggers;
+        foreach (var value in values)
+        {
+            if (!editable && value is "TwoWay" or "OneWayToSource" or "Explicit" or "LostFocus") { continue; }
+            if (value == "OneWayToSource" && (priority || name == "SelectedItems" ||
+                tag.Name is "DataGridTextColumn" or "DataGridTemplateColumn" || catalog.ComponentElement(tag) is not null))
+            {
+                continue;
+            }
+            yield return value;
+        }
+    }
+
+    // PriorityBinding candidates have individual modes. MultiBinding applies
+    // its mode to every input and its converter supplies their types.
     private static BindingTarget Target(LanguageCatalog catalog, FleckDocument document, FleckDocument.Tag tag, string name, List<Part> parts)
     {
         var mode = Option(parts, "Mode", "Default");
         var converted = parts.Any(p => p.Name == "Converter");
-        if (tag.Name == "Binding" && tag.Parent is { Name: "PriorityBinding", Parent: { Parent: { } host } property } &&
-            property.Name.StartsWith(host.Name + ".", StringComparison.Ordinal))
+        if (tag.Name == "Binding" && tag.Parent is { Name: "MultiBinding" } multi)
+        {
+            mode = multi.Find("Mode")?.Value ?? "OneWay";
+            converted = true;
+        }
+        var composite = tag.Name == "Binding" && tag.Parent?.Name == "PriorityBinding" ? tag.Parent :
+            tag.Name == "MultiBinding" ? tag : null;
+        if (composite?.Parent is { Parent: { } host } property && property.Name.StartsWith(host.Name + ".", StringComparison.Ordinal))
         {
             mode = tag.Find("Mode")?.Value ?? mode;
-            converted = tag.Find("Converter") is not null;
+            converted = tag.Name == "MultiBinding" || tag.Find("Converter") is not null;
             name = property.Name[(host.Name.Length + 1)..];
             tag = host;
         }
-        bool twoWay = mode == "TwoWay" || mode == "Default" && !converted &&
+        bool writesSource = mode is "TwoWay" or "OneWayToSource" || mode == "Default" && !converted &&
             catalog.Attribute(document, tag, name)?["defaultMode"]?.ToString() == "TwoWay";
-        return new BindingTarget(tag, name, twoWay, converted);
+        return new BindingTarget(tag, name, writesSource, converted);
     }
 
     internal static JsonArray NestedItems(LanguageCatalog catalog, FleckDocument document, int offset, IEnumerable<LanguageSymbol> members)
@@ -353,10 +379,9 @@ internal static class LanguageFeatures
                     }
                     return items;
                 }
-                string[]? options = part.Name switch
+                IEnumerable<string>? options = part.Name switch
                 {
-                    "Mode" => BindingModes,
-                    "UpdateSourceTrigger" => BindingTriggers,
+                    "Mode" or "UpdateSourceTrigger" => BindingOptions(catalog, document, tag, attribute.Name, part.Name),
                     "RelativeSource" => ["Self", "TemplatedParent", "FindAncestor"],
                     "ElementName" => document.Tags.Select(t => t.Find("Id")?.Value).OfType<string>().Where(id => NamedElement(document, tag, id) is not null).ToArray(),
                     "BindingGroupName" => document.Groups.Names(tag),
@@ -365,9 +390,7 @@ internal static class LanguageFeatures
                 };
                 foreach (string option in options ?? [])
                 {
-                    var target = catalog.Attribute(document, tag, attribute.Name);
-                    if (option is "TwoWay" or "LostFocus" or "Explicit" && target?["twoWay"]?.GetValue<bool>() != true ||
-                        option.EndsWith('=') && parts.SkipLast(1).Any(existing => existing.Name + "=" == option))
+                    if (option.EndsWith('=') && parts.SkipLast(1).Any(existing => existing.Name + "=" == option))
                     {
                         continue;
                     }
@@ -381,7 +404,7 @@ internal static class LanguageFeatures
                 return items;
             }
             var schema = catalog.Attribute(document, tag, attribute.Name);
-            if (tag.Name == "PriorityBinding" && attribute.Name == "BindingGroupName")
+            if (tag.Name is "PriorityBinding" or "MultiBinding" && attribute.Name == "BindingGroupName")
             {
                 foreach (var name in document.Groups.Names(tag))
                 {
@@ -392,14 +415,13 @@ internal static class LanguageFeatures
                 }
                 return items;
             }
-            if (tag.Name == "Binding" && tag.Parent?.Name == "PriorityBinding" && attribute.Name is "Mode" or "UpdateSourceTrigger")
+            if ((tag.Name == "MultiBinding" || tag.Name == "Binding" && tag.Parent?.Name == "PriorityBinding") &&
+                attribute.Name is "Mode" or "UpdateSourceTrigger")
             {
                 var destination = Target(catalog, document, tag, "Path", []);
-                bool editable = catalog.Attribute(document, destination.Host, destination.Name)?["twoWay"]?.GetValue<bool>() == true;
-                var options = attribute.Name == "Mode" ? BindingModes : BindingTriggers;
+                var options = BindingOptions(catalog, document, destination.Host, destination.Name, attribute.Name, tag.Name == "Binding");
                 foreach (var option in options)
                 {
-                    if (!editable && option is "TwoWay" or "Explicit" or "LostFocus") { continue; }
                     if (option.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     {
                         items.Add(Item(document, option, attribute.ValueStart, attribute.ValueStart + attribute.Value.Length));
@@ -1163,7 +1185,7 @@ internal static class LanguageFeatures
                     {
                         continue;
                     }
-                    if (tag.Name == "PriorityBinding" && attribute.Name == "BindingGroupName")
+                    if (tag.Name is "PriorityBinding" or "MultiBinding" && attribute.Name == "BindingGroupName")
                     {
                         if (!document.Groups.Contains(tag, attribute.Value))
                         {
@@ -1179,12 +1201,12 @@ internal static class LanguageFeatures
                         // A composite format such as {0:N2} is literal text here.
                         continue;
                     }
-                    if (tag.Name == "Binding" && tag.Parent?.Name == "PriorityBinding" && attribute.Name is "Mode" or "UpdateSourceTrigger")
+                    if ((tag.Name == "MultiBinding" || tag.Name == "Binding" && tag.Parent?.Name == "PriorityBinding") &&
+                        attribute.Name is "Mode" or "UpdateSourceTrigger")
                     {
                         var destination = Target(catalog, document, tag, "Path", []);
-                        var valid = attribute.Name == "Mode" ? BindingModes : BindingTriggers;
-                        bool editable = catalog.Attribute(document, destination.Host, destination.Name)?["twoWay"]?.GetValue<bool>() == true;
-                        if (!valid.Contains(attribute.Value) || !editable && attribute.Value is "TwoWay" or "Explicit" or "LostFocus")
+                        var valid = BindingOptions(catalog, document, destination.Host, destination.Name, attribute.Name, tag.Name == "Binding");
+                        if (!valid.Contains(attribute.Value))
                         {
                             Add(attribute.ValueStart, attribute.End, "invalid_property_value",
                                 catalog.Localize($"{destination.Host.Name}.{destination.Name} 不支持 {attribute.Name}={attribute.Value}。",
@@ -1388,10 +1410,10 @@ internal static class LanguageFeatures
                 {
                     continue;
                 }
-                if (target.TwoWay && property["writable"]?.GetValue<bool>() != true &&
+                if (target.WritesSource && property["writable"]?.GetValue<bool>() != true &&
                     !(target.Name == "SelectedItems" && target.Host.Name == "DataGrid"))
                 {
-                    Add(path.Start, path.Start + path.Value.Length, "read_only", catalog.Localize($"TwoWay 绑定需要可写路径；{path.Value} 为只读。", $"TwoWay binding requires a writable path. {path.Value} is read-only."), severity);
+                    Add(path.Start, path.Start + path.Value.Length, "read_only", catalog.Localize($"绑定需要写回，但 {path.Value} 为只读。", $"The binding needs a writable path. {path.Value} is read-only."), severity);
                 }
                 else if (attribute.Name == "Command" && property["type"]?.GetValue<string>() == "command" && !CommandSupports(tag, property))
                 {

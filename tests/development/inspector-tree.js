@@ -52,6 +52,8 @@ function checkMixedState() {
         assert.equal(slider.get('BindingGroupName'), 'Edit');
         assert.equal(slider.get('UpdateSourceTrigger'), 'Explicit');
         assert.equal(slider.get('Mode'), 'TwoWay');
+        const sourceOnly = show({ type: 'TextBox', bindings: [{ path: 'Query', mode: 4, attached: true }] });
+        assert.equal(sourceOnly.get('Mode'), 'OneWayToSource');
         assert.equal(slider.get(current), 'FallbackPrice');
         assert.equal(slider.get(first), 'Rows/Price');
         assert.equal(slider.get(language === 'en' ? 'Active candidate' : '当前候选项'), '2');
