@@ -127,6 +127,9 @@ internal static class CurrencyTests
             view.MoveCurrentToFirst();
             view.Filter = _ => false;
             app.Poll();
+            Check(name.Text == "" && first.Subscribers == 1 && second.Subscribers == 1,
+                "Filtering should retain only the live view subscriptions");
+            view.IsLiveShaping = false;
             Check(name.Text == "" && first.Subscribers == 0 && second.Subscribers == 0,
                 "Filtered rows retained current-item subscriptions");
             view.Filter = null;

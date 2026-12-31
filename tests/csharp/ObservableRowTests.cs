@@ -75,12 +75,21 @@ internal static class ObservableRowTests
                     Console.WriteLine($"CollectionView {count} rows + duplicate, sort and 5 refreshes: {timer.ElapsedMilliseconds} ms, " +
                         $"{GC.GetAllocatedBytesForCurrentThread() - before} allocated bytes, {sorted.Reconciliations} native reset");
                     view.Filter = row => !ReferenceEquals(row, first);
-                    Check(first.Subscribers == 0 && app.GetBindingStatistics().RowReleases == 1, "Release last duplicate");
+                    Check(app.GetBindingStatistics().RowReleases == 1 && app.GetBindingStatistics().ActiveRows == count - 1,
+                        "Release the adapter for the last duplicate");
+                    // A filtered row can still become visible when one of its keys changes.
+                    Check(first.Subscribers == 1, "Live shaping should retain exactly one observer per filtered object");
+                    view.IsLiveShaping = false;
+                    Check(first.Subscribers == 0, "Disabling live shaping should release the last observer");
+                    view.IsLiveShaping = true;
+                    Check(first.Subscribers == 1, "Re-enabling live shaping should subscribe once");
                 }
                 var final = app.GetBindingStatistics();
                 Check(final.ActiveModels == 0 && final.ActiveRows == 0 && final.RowReleases == count, "Release all adapters");
             }
         }
+        Check(first.Subscribers == 0 && source.All(row => row.Subscribers == 0),
+            "Disposing a filtered view should release all row observers");
     }
 
     internal static void Run()
