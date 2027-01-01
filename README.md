@@ -21,7 +21,7 @@ Visual Studio 通过解决方案打开，VS Code 的打包说明见 [扩展 READ
 
 补发旧版时可在 `sdk_tag` 中指定对应的 Core 标签。macOS 运行器不可用时，可在手动运行时勾选 `cross_macos`，使用同版本的 Linux x64 和 macOS ARM64 SDK 在 Linux 上验证并打包 macOS 扩展。
 
-DevTools 1.3.4 配套 Core SDK `v1.3.4`。工作流按手动输入 `sdk_tag`、仓库变量 `SUNFLECK_SDK_TAG`、默认 `v1.3.4` 的顺序选取 SDK，解包后先运行 Model 命名空间测试。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
+DevTools 1.3.5 配套 Core SDK `v1.3.5`。标签发布默认使用这个版本，手动补发可用 `sdk_tag` 明确指定配套的 SDK。只有手动试构建且未指定 `sdk_tag` 时才读取仓库变量 `SUNFLECK_SDK_TAG`。解包后会运行 Model 命名空间测试，VS Code 打包前还会用随包语言服务验证项容器、编辑属性和反向绑定补全。私有 Core 仓库可配置只读的 `SUNFLECK_CORE_READ_TOKEN`。
 
 发布编辑器前，先确认配套 Core Release 已提供 Windows x64、Linux x64 和 macOS ARM64 的 SDK，再以留空 `release_tag` 的方式运行编辑器构建矩阵，检查产物和加载的语言服务版本。Windows 的复验步骤见 [模型语义验收](tests/development/SEMANTICS.md)。
 

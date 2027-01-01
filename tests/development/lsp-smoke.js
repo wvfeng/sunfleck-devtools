@@ -165,6 +165,24 @@ async function main() {
             assert.equal((await exited)[0], 0, stderr);
             return;
         }
+        // Query the packaged server before opening a workspace SDK. An older native
+        // schema can compile and start successfully while omitting these completions.
+        for (const [text, label] of [
+            ['<Window><ComboBox><ComboBoxI', 'ComboBoxItem'],
+            ['<Window><ListView><ListViewI', 'ListViewItem'],
+            ['<Window><TreeView><TreeViewI', 'TreeViewItem'],
+            ['<Window><TextBox MaxL', 'MaxLength'],
+            ['<Window><DataGrid FrozenColumn', 'FrozenColumnCount'],
+            ["<Window><TextBox Text='{Binding Name, Mode=One", 'OneWayToSource']
+        ]) {
+            const doc = { uri: pathToFileURL(path.join(fixture, label + '.fleck')).href };
+            send('textDocument/didOpen', { textDocument: { ...doc, languageId: 'fleck', version: 1, text } });
+            const items = await request('textDocument/completion', { textDocument: doc,
+                position: { line: 0, character: text.length } });
+            assert.ok(items.some(item => item.label === label), 'Check the packaged Core SDK. Missing completion ' + label);
+            send('textDocument/didClose', { textDocument: doc });
+        }
+        console.log('Item containers, text limits, frozen columns and OneWayToSource completions passed');
         // Resolve the installed SDK exactly as a consumer does. No synthetic fleck.types.json.
         const workspaceSdk = path.resolve(__dirname, '../../../sdk/local/windows-x64');
         const sdk = process.env.SUNFLECK_TEST_SDK || (fs.existsSync(workspaceSdk) ? workspaceSdk : null);

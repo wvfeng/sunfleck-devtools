@@ -76,7 +76,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SUNFLECK_CORE_READ_TOKEN || github.token }}
           CORE_REPOSITORY: ${{ vars.SUNFLECK_CORE_REPOSITORY || 'wvfeng/sunfleck-core' }}
-          SDK_TAG: ${{ inputs.sdk_tag || vars.SUNFLECK_SDK_TAG || 'v1.3.4' }}
+          # A repository default for trial builds must not change the SDK shipped by a tag.
+          SDK_TAG: ${{ inputs.sdk_tag || (github.event_name == 'workflow_dispatch' && !inputs.release_tag && vars.SUNFLECK_SDK_TAG) || 'v1.3.5' }}
           SDK_PLATFORM: ${{ matrix.sdk }}
         run: |
           $ErrorActionPreference = 'Stop'
