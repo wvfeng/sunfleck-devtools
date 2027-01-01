@@ -6,6 +6,33 @@ using static Sunfleck.Development.ClangApi;
 
 namespace Sunfleck.Development;
 
+file static class GeneratedBinding
+{
+    public const string Prefix = "page->template bindGenerated";
+
+    // fleckc splits long string literals every 128 bytes, including paths and
+    // diagnostics between the generated accessors. Only join adjacent literals
+    // in this call. Keep the physical line numbers of subsequent bindings.
+    public static string ReadCall(string[] lines, int start, out int last)
+    {
+        last = start;
+        var part = lines[start].AsSpan();
+        StringBuilder? joined = null;
+        while (part.EndsWith("\"") && last + 1 < lines.Length)
+        {
+            var next = lines[last + 1].AsSpan().TrimStart();
+            if (!next.StartsWith("\""))
+            {
+                break;
+            }
+            (joined ??= new StringBuilder()).Append(part[..^1]);
+            part = next[1..];
+            ++last;
+        }
+        return joined is null ? lines[start] : joined.Append(part).ToString();
+    }
+}
+
 internal sealed partial class NativeSymbols
 {
     internal async Task<bool> PlanRename(SymbolProject project, RenameTarget target, string? replacement,
@@ -167,7 +194,8 @@ internal sealed partial class NativeSymbols
                     root = scope[0];
                     prefix = scope[1] + "/";
                 }
-                if (root is null || !line.StartsWith("page->template bindGenerated", StringComparison.Ordinal)) { continue; }
+                if (root is null || !line.StartsWith(GeneratedBinding.Prefix, StringComparison.Ordinal)) { continue; }
+                line = GeneratedBinding.ReadCall(lines, i, out _);
                 string path = line.Split('"', 3).ElementAtOrDefault(1) ?? "";
                 string[] segments = path.Split('.');
                 int index = Array.IndexOf(segments, target.Member);
@@ -239,17 +267,21 @@ internal sealed partial class ClangWorker
             foreach (var group in definitions.Skip(1).Where(q => q.Kind == "generated").GroupBy(q => q.Source!.Uri))
             {
                 var file = RuntimeModels.SourcePath(group.Key)!;
-                var lines = File.ReadAllText(file).Split('\n');
+                var lines = File.ReadAllLines(file);
                 foreach (var row in group)
                 {
-                    ref string line = ref lines[row.Source!.Line - 1];
-                    if (!line.Contains(">(\"" + row.Name + "\"", StringComparison.Ordinal))
+                    int start = row.Source!.Line - 1;
+                    if ((uint)start >= (uint)lines.Length || !lines[start].TrimStart().StartsWith(GeneratedBinding.Prefix, StringComparison.Ordinal))
                     {
                         throw new InvalidDataException("Stale generated binding.");
                     }
-                    // The path occurs exactly once on a fleckc template line. Change
-                    // only the path literal and generated member accesses, never the file.
-                    line = Regex.Replace(line, @"(?<=[.""])" + Regex.Escape(oldName) + @"\b", replacement);
+                    var call = GeneratedBinding.ReadCall(lines, start, out int last);
+                    if (!call.Contains(">(\"" + row.Name + "\"", StringComparison.Ordinal))
+                    {
+                        throw new InvalidDataException("Stale generated binding.");
+                    }
+                    lines[start] = Regex.Replace(call, @"(?<=[.""])" + Regex.Escape(oldName) + @"\b", replacement);
+                    Array.Fill(lines, string.Empty, start + 1, last - start);
                 }
                 AddBuffer(file, string.Join('\n', lines));
             }
